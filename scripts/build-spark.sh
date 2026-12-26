@@ -59,6 +59,9 @@ require_cmd java
 require_cmd javac
 require_cmd jar
 
+# Keeps macOS tar from adding ._* files to the bundle.
+export COPYFILE_DISABLE=1
+
 mkdir -p "$WORK_DIR/out"
 
 echo "=== [1/4] Cloning & building Spark @ $SPARK_COMMIT ==="
@@ -85,9 +88,9 @@ git -C "$WORK_DIR/iceberg" fetch origin "$ICEBERG_COMMIT"
 git -C "$WORK_DIR/iceberg" checkout --force "$ICEBERG_COMMIT"
 (
   cd "$WORK_DIR/iceberg"
-  ./gradlew :iceberg-spark:iceberg-spark-runtime-4.2_2.13:shadowJar -x test
+  ./gradlew -DsparkVersions=4.2 -DscalaVersion=2.13 :iceberg-spark:iceberg-spark-runtime-4.2_2.13:shadowJar -x test
 )
-ICEBERG_JAR="$(find "$WORK_DIR/iceberg/spark" -name 'iceberg-spark-runtime-*.jar' | head -n1)"
+ICEBERG_JAR="$(find "$WORK_DIR/iceberg/spark/v4.2/spark-runtime/build/libs" -name 'iceberg-spark-runtime-4.2_2.13-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar' | head -n1)"
 cp "$ICEBERG_JAR" "$WORK_DIR/out/iceberg-spark-runtime.jar"
 
 echo "=== [4/4] Compiling FdParquetCatalog and FdIcebergCatalog ==="

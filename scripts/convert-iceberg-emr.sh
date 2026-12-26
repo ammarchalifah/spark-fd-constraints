@@ -135,4 +135,5 @@ if [[ "$WAIT" == "true" ]]; then
   aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr wait cluster-terminated --cluster-id "$CLUSTER_ID"
   STATE="$(aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr describe-cluster --cluster-id "$CLUSTER_ID" --query 'Cluster.Status.StateChangeReason.Code' --output text)"
   echo "Cluster terminated with reason: $STATE"
+  [[ "$STATE" == "ALL_STEPS_COMPLETED" ]] || die "EMR cluster $CLUSTER_ID failed. Logs: $LOGS_URI"
 fi
