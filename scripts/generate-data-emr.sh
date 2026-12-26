@@ -96,7 +96,7 @@ if [[ "$DATASET" == "order-nulls" ]]; then
   aws s3 cp "$ARTIFACTS_URI/dsdgen-order-nulls.patch" /tmp/dsdgen-order-nulls.patch
   sudo git -C /opt/tpcds-kit apply /tmp/dsdgen-order-nulls.patch
 fi
-sudo make -C /opt/tpcds-kit/tools OS=LINUX
+sudo make -C /opt/tpcds-kit/tools OS=LINUX YACC="bison -y"
 EOF
 
 echo "=== Uploading EMR bootstrap and Spark jobs to $ARTIFACTS_URI ==="
