@@ -59,10 +59,17 @@ require_cmd java
 require_cmd javac
 require_cmd jar
 
+JAVA_MAJOR="$(java -version 2>&1 | awk -F'[".]' '/version/ {print ($2 == "1" ? $3 : $2); exit}')"
+if [[ -z "$JAVA_MAJOR" || "$JAVA_MAJOR" -lt 21 ]]; then
+  die "Java 21+ is required to build Spark (detected: ${JAVA_MAJOR:-unknown}). Set JAVA_HOME to a JDK 21 installation."
+fi
+
 # Keeps macOS tar from adding ._* files to the bundle.
 export COPYFILE_DISABLE=1
 
+# Resolve symlinks in WORK_DIR (e.g. macOS /tmp -> /private/tmp) so BSD cpio in make-distribution.sh succeeds.
 mkdir -p "$WORK_DIR/out"
+WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
 
 echo "=== [1/4] Cloning & building Spark @ $SPARK_COMMIT ==="
 if [[ ! -d "$WORK_DIR/spark/.git" ]]; then
@@ -72,7 +79,7 @@ git -C "$WORK_DIR/spark" fetch origin "$SPARK_COMMIT"
 git -C "$WORK_DIR/spark" checkout --force "$SPARK_COMMIT"
 (
   cd "$WORK_DIR/spark"
-  ./dev/make-distribution.sh --name "fd-${SPARK_COMMIT:0:10}" --tgz -Phadoop-cloud -Paws -DskipTests
+  ./dev/make-distribution.sh --name "fd-${SPARK_COMMIT:0:10}" --tgz -Phadoop-cloud -DskipTests
 )
 SPARK_TGZ="$(ls -1 "$WORK_DIR"/spark/spark-*-bin-fd-*.tgz | head -n1)"
 cp "$SPARK_TGZ" "$WORK_DIR/out/spark-fd.tgz"
