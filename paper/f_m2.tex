@@ -1,0 +1,35 @@
+\begin{tikzpicture}[font=\scriptsize]
+\node[ent,anchor=north] (a) at (1.62,-1.02) {\textbf{store\_sales}\nodepart{two}\underline{ticket\_number, item\_sk}\\customer\_sk, net\_paid};
+\node[ent,anchor=north] (b) at (1.62,-2.93) {\textbf{customer}\nodepart{two}\underline{customer\_sk}\\current\_addr\_sk};
+\node[ent,anchor=north] (c) at (1.62,-4.84) {\textbf{customer\_address}\nodepart{two}\underline{address\_sk}\\state, city};
+\draw[rel] (a) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{customer\_sk} (b);
+\draw[rel] (b) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{current\_addr\_sk} (c);
+
+\node[shuf] (p0) at (6.0,-0.00) {Shuffle by customer};
+\node[op] (p1) at (6.0,-0.54) {Join sales with customer};
+\draw[flow] (p0)--(p1);
+\node[shuf] (p2) at (6.0,-1.08) {Shuffle by address};
+\draw[flow] (p1)--(p2);
+\node[op] (p3) at (6.0,-1.62) {Join address};
+\draw[flow] (p2)--(p3);
+\node[cut] (p4) at (6.0,-2.16) {\makebox[4.5cm]{Shuffle by customer\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p3)--(p4);
+\node[op] (p5) at (6.0,-2.70) {Running total per customer};
+\draw[flow] (p4)--(p5);
+\node[cut] (p6) at (6.0,-3.24) {\makebox[4.5cm]{Shuffle by address\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p5)--(p6);
+\node[op] (p7) at (6.0,-3.78) {Rank within household};
+\draw[flow] (p6)--(p7);
+\node[cut] (p8) at (6.0,-4.32) {\makebox[4.5cm]{Shuffle by customer\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p7)--(p8);
+\node[op] (p9) at (6.0,-4.86) {Above-average spend per customer};
+\draw[flow] (p8)--(p9);
+\node[cut] (p10) at (6.0,-5.40) {\makebox[4.5cm]{Shuffle by address\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p9)--(p10);
+\node[op] (p11) at (6.0,-5.94) {Best of household};
+\draw[flow] (p10)--(p11);
+\node[cut] (p12) at (6.0,-6.48) {\makebox[4.5cm]{Shuffle by customer ($\times$2)\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p11)--(p12);
+\node[op] (p13) at (6.0,-7.02) {Summary per customer};
+\draw[flow] (p12)--(p13);
+\end{tikzpicture}

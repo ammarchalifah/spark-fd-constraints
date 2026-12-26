@@ -1,0 +1,19 @@
+\begin{tikzpicture}[font=\scriptsize]
+\node[ent,anchor=north] (a) at (1.62,0.20) {\textbf{store\_sales}\nodepart{two}\underline{ticket\_number, item\_sk}\\customer\_sk, net\_paid};
+\node[ent,anchor=north] (b) at (1.62,-1.38) {\textbf{customer}\nodepart{two}\underline{customer\_sk}\\current\_addr\_sk};
+\node[ent,anchor=north] (c) at (1.62,-2.96) {\textbf{customer\_address}\nodepart{two}\underline{address\_sk}\\state, city};
+\draw[rel] (a) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{customer\_sk} (b);
+\draw[rel] (b) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{current\_addr\_sk} (c);
+
+\node[shuf] (p0) at (6.0,-0.00) {Shuffle by customer};
+\node[op] (p1) at (6.0,-0.54) {Join sales with customer};
+\draw[flow] (p0)--(p1);
+\node[shuf] (p2) at (6.0,-1.08) {Shuffle by address};
+\draw[flow] (p1)--(p2);
+\node[op] (p3) at (6.0,-1.62) {Join address};
+\draw[flow] (p2)--(p3);
+\node[cut] (p4) at (6.0,-2.16) {\makebox[4.5cm]{Shuffle by customer\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p3)--(p4);
+\node[op] (p5) at (6.0,-2.70) {Total per customer};
+\draw[flow] (p4)--(p5);
+\end{tikzpicture}

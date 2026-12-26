@@ -1,0 +1,28 @@
+\begin{tikzpicture}[font=\scriptsize]
+\node[ent,anchor=north] (a) at (1.62,0.20) {\textbf{catalog\_sales, web\_sales}\nodepart{two}bill\_customer\_sk};
+\node[ent,anchor=north] (b) at (1.62,-1.11) {\textbf{customer}\nodepart{two}\underline{customer\_sk}\\current\_addr\_sk};
+\node[ent,anchor=north] (s) at (1.62,-2.69) {\textbf{store\_sales}\nodepart{two}customer\_sk\\ext\_sales\_price};
+\node[ent,anchor=north] (c) at (1.62,-4.27) {\textbf{customer\_address}\nodepart{two}\underline{address\_sk}\\county, state};
+\draw[rel] (a) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{customer\_sk} (b);
+\draw[rel] (b) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{customer\_sk} (s);
+\draw[rel] (b.east) -- ++(.14,0) |- (c.east);
+\node[shuf] (p0) at (6.0,-0.00) {Shuffle by customer};
+\node[op] (p1) at (6.0,-0.54) {Find the selected customers};
+\draw[flow] (p0)--(p1);
+\node[op] (p2) at (6.0,-1.08) {Join their store sales};
+\draw[flow] (p1)--(p2);
+\node[shuf] (p3) at (6.0,-1.62) {Shuffle by address};
+\draw[flow] (p2)--(p3);
+\node[op] (p4) at (6.0,-2.16) {Join address};
+\draw[flow] (p3)--(p4);
+\node[op] (p5) at (6.0,-2.70) {Keep stores in the same county};
+\draw[flow] (p4)--(p5);
+\node[cut] (p6) at (6.0,-3.24) {\makebox[4.5cm]{Shuffle by customer\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p5)--(p6);
+\node[op] (p7) at (6.0,-3.78) {Revenue per customer};
+\draw[flow] (p6)--(p7);
+\node[shuf] (p8) at (6.0,-4.32) {Shuffle by spending level};
+\draw[flow] (p7)--(p8);
+\node[op] (p9) at (6.0,-4.86) {Customers per level};
+\draw[flow] (p8)--(p9);
+\end{tikzpicture}
