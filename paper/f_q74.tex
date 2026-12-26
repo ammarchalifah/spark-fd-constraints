@@ -1,0 +1,17 @@
+\begin{tikzpicture}[font=\scriptsize]
+\node[ent,anchor=north] (b) at (1.62,0.20) {\textbf{customer}\nodepart{two}\underline{customer\_sk}\\customer\_id (unique)\\first\_name, last\_name};
+\node[ent,anchor=north] (a) at (1.62,-1.74) {\textbf{store\_sales, web\_sales}\nodepart{two}customer\_sk\\net\_paid};
+\draw[rel] (b) -- node[fill=white,inner sep=1pt,font=\tiny,text=ink!80]{customer\_sk} (a);
+
+\node[shuf] (p0) at (6.0,-0.00) {Shuffle by customer\_sk};
+\node[op] (p1) at (6.0,-0.54) {Join sales with customer};
+\draw[flow] (p0)--(p1);
+\node[cut] (p2) at (6.0,-1.08) {\makebox[4.5cm]{Shuffle by ID, name, year\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p1)--(p2);
+\node[op] (p3) at (6.0,-1.62) {Total per customer and year};
+\draw[flow] (p2)--(p3);
+\node[shuf] (p4) at (6.0,-2.16) {Shuffle by customer\_id};
+\draw[flow] (p3)--(p4);
+\node[op] (p5) at (6.0,-2.70) {Join with the other totals};
+\draw[flow] (p4)--(p5);
+\end{tikzpicture}

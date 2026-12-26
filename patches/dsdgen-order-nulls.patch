@@ -1,0 +1,121 @@
+THE TPC SOFTWARE IS AVAILABLE WITHOUT CHARGE FROM TPC.
+
+Modification of the TPC-DS data generator (dsdgen), December 2026.
+The surrounding source lines are copyright TPC. The TPC reserves all right,
+title, and interest to them. This patch is distributed under the TPC End User
+License Agreement in TPC-EULA.txt, not under this repository's Apache license.
+Data generated with it is not TPC-DS data.
+
+diff --git a/tools/nulls.c b/tools/nulls.c
+index 41ec55f..1c91661 100644
+--- a/tools/nulls.c
++++ b/tools/nulls.c
+@@ -110,3 +110,31 @@ nullSet(ds_key_t *pDest, int nStream)
+ 
+ 	return;
+ }
++
++/*
++* Routine: nullSetOrder(ds_key_t *pDest, int nStream, ds_key_t kOrder, ds_key_t kOrderMask)
++* Purpose: replace the per-lineitem NULL decision for the columns in kOrderMask with one
++*	decision per order, so that every lineitem of an order agrees
++* Side Effects: none; uses a hash of the order number so RNG streams and parallel chunks are unaffected
++*/
++static unsigned long long
++nullMix(unsigned long long x)
++{
++	x += 0x9E3779B97F4A7C15ULL;
++	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
++	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
++	return(x ^ (x >> 31));
++}
++
++void
++nullSetOrder(ds_key_t *pDest, int nStream, ds_key_t kOrder, ds_key_t kOrderMask)
++{
++	tdef *pTdef = getSimpleTdefsByNumber(getTableFromColumn(nStream));
++	unsigned long long h = nullMix(((unsigned long long)nStream << 48) ^ (unsigned long long)kOrder);
++	ds_key_t kBitMap = 0;
++
++	if ((int)(h % 10000) < pTdef->nNullPct)
++		kBitMap = (ds_key_t)(nullMix(h) >> 1) & ~pTdef->kNotNullBitMap;
++
++	*pDest = (*pDest & ~kOrderMask) | (kBitMap & kOrderMask);
++}
+diff --git a/tools/nulls.h b/tools/nulls.h
+index b058c7e..6306967 100644
+--- a/tools/nulls.h
++++ b/tools/nulls.h
+@@ -35,4 +35,6 @@
+  */ 
+ int nullCheck(int nColumn);
+ void nullSet(ds_key_t *pDest, int nStream);
++void nullSetOrder(ds_key_t *pDest, int nStream, ds_key_t kOrder, ds_key_t kOrderMask);
++#define NULL_BIT(col, first) ((ds_key_t)1 << ((col) - (first)))
+ 
+diff --git a/tools/w_catalog_returns.c b/tools/w_catalog_returns.c
+index 3812126..ad162ac 100644
+--- a/tools/w_catalog_returns.c
++++ b/tools/w_catalog_returns.c
+@@ -95,6 +95,10 @@ mk_w_catalog_returns (void * row, ds_key_t index)
+ 	 * move to a parent row that needs to be returned, and generate it
+ 	 */
+ 	nullSet(&pTdef->kNullBitMap, CR_NULLS);
++	nullSetOrder(&pTdef->kNullBitMap, CR_NULLS, sale->cs_order_number,
++		NULL_BIT(CR_CALL_CENTER_SK, CATALOG_RETURNS_START) | NULL_BIT(CR_REFUNDED_CUSTOMER_SK, CATALOG_RETURNS_START) |
++		NULL_BIT(CR_REFUNDED_CDEMO_SK, CATALOG_RETURNS_START) | NULL_BIT(CR_REFUNDED_HDEMO_SK, CATALOG_RETURNS_START) |
++		NULL_BIT(CR_REFUNDED_ADDR_SK, CATALOG_RETURNS_START));
+ 	if (bStandAlone)
+ 	{
+ 		genrand_integer(&nTemp, DIST_UNIFORM, 0, 99, 0, CR_IS_RETURNED);
+diff --git a/tools/w_catalog_sales.c b/tools/w_catalog_sales.c
+index de19cd7..ca36be2 100644
+--- a/tools/w_catalog_sales.c
++++ b/tools/w_catalog_sales.c
+@@ -188,6 +188,13 @@ mk_detail(void *row, int bPrint)
+ 
+ 
+    nullSet(&pTdef->kNullBitMap, CS_NULLS);
++	nullSetOrder(&pTdef->kNullBitMap, CS_NULLS, r->cs_order_number,
++		NULL_BIT(CS_SOLD_DATE_SK, CATALOG_SALES_START) | NULL_BIT(CS_SOLD_TIME_SK, CATALOG_SALES_START) |
++		NULL_BIT(CS_CALL_CENTER_SK, CATALOG_SALES_START) | NULL_BIT(CS_BILL_CUSTOMER_SK, CATALOG_SALES_START) |
++		NULL_BIT(CS_BILL_CDEMO_SK, CATALOG_SALES_START) | NULL_BIT(CS_BILL_HDEMO_SK, CATALOG_SALES_START) |
++		NULL_BIT(CS_BILL_ADDR_SK, CATALOG_SALES_START) | NULL_BIT(CS_SHIP_CUSTOMER_SK, CATALOG_SALES_START) |
++		NULL_BIT(CS_SHIP_CDEMO_SK, CATALOG_SALES_START) | NULL_BIT(CS_SHIP_HDEMO_SK, CATALOG_SALES_START) |
++		NULL_BIT(CS_SHIP_ADDR_SK, CATALOG_SALES_START));
+ 
+ 	/* orders are shipped some number of days after they are ordered */
+ 	genrand_integer (&nShipLag, DIST_UNIFORM, 
+diff --git a/tools/w_store_sales.c b/tools/w_store_sales.c
+index 046a20b..cc41d71 100644
+--- a/tools/w_store_sales.c
++++ b/tools/w_store_sales.c
+@@ -126,6 +126,11 @@ tdef *pT = getSimpleTdefsByNumber(STORE_SALES);
+ 		r = row;
+ 
+    nullSet(&pT->kNullBitMap, SS_NULLS);
++	nullSetOrder(&pT->kNullBitMap, SS_NULLS, r->ss_ticket_number,
++		NULL_BIT(SS_SOLD_DATE_SK, STORE_SALES_START) | NULL_BIT(SS_SOLD_TIME_SK, STORE_SALES_START) |
++		NULL_BIT(SS_SOLD_CUSTOMER_SK, STORE_SALES_START) | NULL_BIT(SS_SOLD_CDEMO_SK, STORE_SALES_START) |
++		NULL_BIT(SS_SOLD_HDEMO_SK, STORE_SALES_START) | NULL_BIT(SS_SOLD_ADDR_SK, STORE_SALES_START) |
++		NULL_BIT(SS_SOLD_STORE_SK, STORE_SALES_START));
+ 	/* 
+ 	 * items need to be unique within an order
+ 	 * use a sequence within the permutation 
+diff --git a/tools/w_web_sales.c b/tools/w_web_sales.c
+index 523b825..dc1e9ca 100644
+--- a/tools/w_web_sales.c
++++ b/tools/w_web_sales.c
+@@ -165,6 +165,12 @@ mk_detail (void *row, int bPrint)
+ 		r = row;
+ 
+ 	nullSet(&pT->kNullBitMap, WS_NULLS);
++	nullSetOrder(&pT->kNullBitMap, WS_NULLS, r->ws_order_number,
++		NULL_BIT(WS_SOLD_DATE_SK, WEB_SALES_START) | NULL_BIT(WS_SOLD_TIME_SK, WEB_SALES_START) |
++		NULL_BIT(WS_BILL_CUSTOMER_SK, WEB_SALES_START) | NULL_BIT(WS_BILL_CDEMO_SK, WEB_SALES_START) |
++		NULL_BIT(WS_BILL_HDEMO_SK, WEB_SALES_START) | NULL_BIT(WS_BILL_ADDR_SK, WEB_SALES_START) |
++		NULL_BIT(WS_SHIP_CUSTOMER_SK, WEB_SALES_START) | NULL_BIT(WS_SHIP_CDEMO_SK, WEB_SALES_START) |
++		NULL_BIT(WS_SHIP_HDEMO_SK, WEB_SALES_START) | NULL_BIT(WS_SHIP_ADDR_SK, WEB_SALES_START));
+ 
+ 
+       /* orders are shipped some number of days after they are ordered,

@@ -1,0 +1,15 @@
+\begin{tikzpicture}[font=\scriptsize]
+\node[ent,anchor=north] (a) at (1.62,-0.64) {\textbf{store\_sales}\nodepart{two}\underline{ticket\_number, item\_sk}\\customer\_sk\\net\_paid};
+
+\node[shuf] (p0) at (6.0,-0.00) {Shuffle by customer};
+\node[op] (p1) at (6.0,-0.54) {Total per customer};
+\draw[flow] (p0)--(p1);
+\node[cut] (p2) at (6.0,-1.08) {\makebox[4.5cm]{Shuffle by ticket\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p1)--(p2);
+\node[op] (p3) at (6.0,-1.62) {Total per ticket};
+\draw[flow] (p2)--(p3);
+\node[cut] (p4) at (6.0,-2.16) {\makebox[4.5cm]{Shuffle by customer\hfill\textcolor{good!85!black}{skipped with FD}}};
+\draw[flow] (p3)--(p4);
+\node[op] (p5) at (6.0,-2.70) {Summary per customer};
+\draw[flow] (p4)--(p5);
+\end{tikzpicture}
