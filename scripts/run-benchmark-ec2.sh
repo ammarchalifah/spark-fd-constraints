@@ -138,7 +138,9 @@ exec > >(tee /var/log/spark-fd-driver.log) 2>&1
 trap 'rc=\$?; aws s3 cp /var/log/spark-fd-driver.log "${RESULTS_URI}/driver.log" || true; [ \$rc -eq 0 ] || echo "rc=\$rc" | aws s3 cp - "${RESULTS_URI}/FAILED"' EXIT
 
 apt-get update -y
-apt-get install -y openjdk-21-jdk-headless python3 python3-pip awscli
+apt-get install -y openjdk-21-jdk-headless python3 curl unzip
+curl -sSf https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
 
 mkdir -p /opt/spark-fd /opt/tpcds-bench/queries
 aws s3 cp "${ARTIFACTS_URI}/spark-fd.tgz" /tmp/spark-fd.tgz
@@ -173,6 +175,7 @@ COMMON_CONFS=(
   --conf spark.log.level=WARN
   --conf spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider
   --conf spark.hadoop.fs.s3a.impl=org.apache.hadoop.fs.s3a.S3AFileSystem
+  --conf spark.hadoop.fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem
   --conf spark.hadoop.fs.s3a.fast.upload=true
   --conf spark.hadoop.fs.s3a.connection.maximum=500
   --conf spark.sql.shuffle.partitions="${BUCKETS}"
@@ -250,7 +253,9 @@ cat >"$WORKER_UD" <<EOF
 #!/usr/bin/env bash
 set -euxo pipefail
 apt-get update -y
-apt-get install -y openjdk-21-jdk-headless python3 awscli
+apt-get install -y openjdk-21-jdk-headless python3 curl unzip
+curl -sSf https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
 mkdir -p /opt/spark-fd
 aws s3 cp "${ARTIFACTS_URI}/spark-fd.tgz" /tmp/spark-fd.tgz
 tar -xzf /tmp/spark-fd.tgz -C /opt/spark-fd --strip-components=1

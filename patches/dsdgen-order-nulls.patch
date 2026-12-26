@@ -1,3 +1,11 @@
+THE TPC SOFTWARE IS AVAILABLE WITHOUT CHARGE FROM TPC.
+
+Modification of the TPC-DS data generator (dsdgen), December 2026.
+The surrounding source lines are copyright TPC. The TPC reserves all right,
+title, and interest to them. This patch is distributed under the TPC End User
+License Agreement in TPC-EULA.txt, not under this repository's Apache license.
+Data generated with it is not TPC-DS data.
+
 diff --git a/tools/nulls.c b/tools/nulls.c
 index 41ec55f..1c91661 100644
 --- a/tools/nulls.c

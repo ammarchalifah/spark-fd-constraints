@@ -1,4 +1,4 @@
-# Spark Functional Dependency Constraints — Reproducible Benchmark & Paper
+# Spark Functional Dependency Constraints — Reproducible Benchmark (derived from TPC-DS) and Paper
 
 Reproducible benchmark suite and technical paper for functional-dependency (FD) shuffle elimination in Apache Spark SQL:
 
@@ -7,14 +7,16 @@ Reproducible benchmark suite and technical paper for functional-dependency (FD) 
 - **Pinned Spark commit:** [`32b2060431`](https://github.com/ammarchalifah/spark/commit/32b20604314558ecb8a4d335e7c4fdd4656738d6)
 - **Paper:** [`paper/paper.pdf`](paper/paper.pdf) (LaTeX source in [`paper/paper.tex`](paper/paper.tex))
 
-This repository does **not** vendor Apache Spark or TPC-DS source code. Scripts pull the exact pinned commits at build/runtime.
+This repository does not include Apache Spark source code or the TPC-DS toolkit; the scripts download pinned commits. The one exception is the small generator patch in `patches/`, which contains lines of TPC code.
+
+The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not comparable to published TPC-DS Benchmark results, as the FD Shuffle Benchmark results do not comply with the TPC-DS Benchmark Specification.
 
 ## Repository layout
 
 - `scripts/build-spark.sh` — clones `ammarchalifah/spark` at `32b2060431`, extracts the 103 TPC-DS queries from Spark's test resources, builds Apache Iceberg Spark runtime (`5a1f5a508e`), compiles the two thin FD catalogs (`catalogs/`), and uploads the bundle to S3.
 - `scripts/generate-data-emr.sh` — launches a transient AWS EMR cluster that clones `databricks/tpcds-kit` (`1b7fb75`), optionally applies `patches/dsdgen-order-nulls.patch` for the order-consistent dataset, generates Parquet at `--scale-factor`, and writes to S3.
 - `scripts/convert-iceberg-emr.sh` — launches a transient AWS EMR cluster to convert the Parquet dataset into Apache Iceberg tables partitioned by `bucket(<buckets>, <customer_key>)`.
-- `scripts/run-benchmark-ec2.sh` — launches a standalone Spark EC2 cluster (1 driver + N workers) running the custom Spark PR build, executes TPC-DS and/or the 6 custom reporting queries (`queries/custom/`), stores CSVs, physical plans, and checksums in S3 + `--output-dir`, and terminates the cluster on exit.
+- `scripts/run-benchmark-ec2.sh` — launches a standalone Spark EC2 cluster (1 driver + N workers) running the custom Spark PR build, executes TPC-DS and/or the 6 custom reporting queries (`queries/custom/`), stores CSVs, physical plans, and result hashes in S3 + `--output-dir`, and terminates the cluster on exit.
 - `scripts/teardown-ec2.sh` — terminates any leftover EC2 instances for a given `--run-id`.
 - `paper/` — LaTeX source (`paper.tex`, figures, tables, SQL listings) and compiled `paper.pdf`.
 
@@ -27,6 +29,8 @@ This repository does **not** vendor Apache Spark or TPC-DS source code. Scripts 
 See `config.env.example` for all configurable parameters.
 
 ## Quickstart (small-scale SF1 example)
+
+The scripts have not been run end to end on AWS yet.
 
 ```bash
 # 1. Build custom Spark PR + Iceberg runtime + FD catalogs and upload to S3
@@ -79,9 +83,25 @@ See `config.env.example` for all configurable parameters.
   --output-dir ./results
 ```
 
-## TPC-DS EULA notice
+## TPC notice
 
-This repository does **not** redistribute `tpcds-kit` or any TPC source files. `scripts/generate-data-emr.sh` clones the public `databricks/tpcds-kit` repository at runtime; use of `tpcds-kit` is governed by the TPC End User License Agreement (EULA). Under Clause 4.b of the TPC EULA, modifying the generator for research is permitted, and `patches/dsdgen-order-nulls.patch` is a standalone unified diff for the order-consistent NULL experiment. Datasets generated with `--dataset order-nulls` are **non-standard derived datasets**, and results produced by these scripts are **not** official TPC Benchmark Results.
+The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not comparable to published TPC-DS Benchmark results, as the FD Shuffle Benchmark results do not comply with the TPC-DS Benchmark Specification.
+
+TPC Benchmark and TPC-DS are trademarks of the Transaction Processing Performance Council (TPC). This project is not affiliated with or endorsed by the TPC.
+
+Deviations from the TPC-DS specification:
+
+- Queries run one at a time, once per setting. There is no load test, throughput test, data maintenance or audit, and no TPC metric is reported.
+- The queries come from Apache Spark's test resources, with fixed parameters and Spark SQL syntax.
+- Functional dependencies are declared on the tables, and the Iceberg tables are bucketed by customer key.
+- `--dataset order-nulls` uses a modified data generator.
+- The queries in `queries/custom/` are not TPC-DS queries.
+
+Licensing:
+
+- The scripts download `databricks/tpcds-kit` and the queries when they run. By running them you accept the [TPC EULA](patches/TPC-EULA.txt).
+- `patches/` modifies TPC source code and is distributed under the TPC EULA. The rest of the repository uses the Apache License 2.0.
+- If you publish results, include the first paragraph of this section, and do not compare them with official TPC results.
 
 ## Paper
 

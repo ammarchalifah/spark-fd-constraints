@@ -130,8 +130,7 @@ CLUSTER_ID="$(aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr create-cluster \
         \"--deploy-mode\", \"cluster\",
         \"${ARTIFACTS_URI}/spark-jobs/generate_tpcds_parquet.py\",
         \"--scale\", \"${SCALE_FACTOR}\",
-        \"--output\", \"${DATA_URI}\",
-        \"--dsdgen\", \"/opt/tpcds-kit/tools/dsdgen\"
+        \"--output\", \"${DATA_URI}\"
       ]
     }
   ]" \
