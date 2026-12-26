@@ -20,6 +20,17 @@ The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not
 - `scripts/teardown-ec2.sh` — terminates any leftover EC2 instances for a given `--run-id`.
 - `paper/` — LaTeX source (`paper.tex`, figures, tables, SQL listings) and compiled `paper.pdf`.
 
+## Dependency & version matrix
+
+| Component | Version / Pin | Notes |
+| --- | --- | --- |
+| Apache Spark | Custom `5.0.0-SNAPSHOT` (Scala 2.13) from [PR #61680](https://github.com/apache/spark/pull/61680) (`32b2060431`) | Built with `-Phadoop-cloud` for S3A support. |
+| Apache Iceberg | `iceberg-spark-runtime-4.2_2.13` from `apache/iceberg` (`5a1f5a508e`) | Iceberg has no `5.0` runtime module yet; the `4.2` (Scala 2.13) runtime is binary-compatible with Spark `5.0.0-SNAPSHOT` for the catalog/read/SPJ paths used here. `FdIcebergCatalog` wraps `SparkCatalog` and attaches FD constraints via Spark's DataSource V2 `Table.constraints()` API. |
+| JDK | Java 21 (`javac`, `jar`, `java`) | Required by Spark 5.0's Maven enforcer (`[21,)`) for `build-spark.sh` and installed on EC2 (`openjdk-21-jdk-headless`). |
+| TPC-DS toolkit | `databricks/tpcds-kit` (`1b7fb75`) | Cloned and compiled on EMR with `YACC="bison -y"` (Amazon Linux 2023 `bison` does not provide a `yacc` binary); optionally patched with `patches/dsdgen-order-nulls.patch`. |
+| AWS EMR | `emr-spark-8.1.0` (or `emr-7.9.0`) | Used for data generation, FD validation, and Iceberg conversion. Use `m6i.xlarge` or larger for master (`m6i.large` is not supported on EMR). |
+| AWS EC2 | Ubuntu 24.04 + AWS CLI v2 | Standalone Spark cluster (`run-benchmark-ec2.sh`) with `--max-hours` self-termination fallback. |
+
 ## Prerequisites
 
 - AWS CLI v2 configured with a named profile. **Every script requires `--profile <name>` with no default.**
@@ -30,7 +41,7 @@ See `config.env.example` for all configurable parameters.
 
 ## Quickstart (small-scale SF1 example)
 
-The scripts have not been run end to end on AWS yet.
+Verified end-to-end on AWS at SF1 (`order-nulls`). Chain commands with `&&` so a failure in an earlier step does not launch EC2.
 
 ```bash
 # 1. Build custom Spark PR + Iceberg runtime + FD catalogs and upload to S3
@@ -81,6 +92,7 @@ The scripts have not been run end to end on AWS yet.
   --driver-mem 16g \
   --exec-mem 16g \
   --exec-cores 4 \
+  --max-hours 2 \
   --output-dir ./results
 ```
 
