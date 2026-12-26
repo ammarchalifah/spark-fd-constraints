@@ -14,9 +14,9 @@ The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not
 ## Repository layout
 
 - `scripts/build-spark.sh` — clones `ammarchalifah/spark` at `32b2060431`, extracts the 103 TPC-DS queries from Spark's test resources, builds Apache Iceberg Spark runtime (`5a1f5a508e`), compiles the two thin FD catalogs (`catalogs/`), and uploads the bundle to S3.
-- `scripts/generate-data-emr.sh` — launches a transient AWS EMR cluster that clones `databricks/tpcds-kit` (`1b7fb75`), optionally applies `patches/dsdgen-order-nulls.patch` for the order-consistent dataset, generates Parquet at `--scale-factor`, and writes to S3.
+- `scripts/generate-data-emr.sh` — launches a transient AWS EMR cluster that clones `databricks/tpcds-kit` (`1b7fb75`), optionally applies `patches/dsdgen-order-nulls.patch` for the order-consistent dataset, generates Parquet at `--scale-factor`, writes to S3, and keeps only the functional dependencies in `fds/valid_fds.csv` that hold in the generated data.
 - `scripts/convert-iceberg-emr.sh` — launches a transient AWS EMR cluster to convert the Parquet dataset into Apache Iceberg tables partitioned by `bucket(<buckets>, <customer_key>)`.
-- `scripts/run-benchmark-ec2.sh` — launches a standalone Spark EC2 cluster (1 driver + N workers) running the custom Spark PR build, executes TPC-DS and/or the 6 custom reporting queries (`queries/custom/`), stores CSVs, physical plans, and result hashes in S3 + `--output-dir`, and terminates the cluster on exit.
+- `scripts/run-benchmark-ec2.sh` — launches a standalone Spark EC2 cluster (1 driver + N workers) running the custom Spark PR build, executes TPC-DS and/or the 6 custom reporting queries (`queries/custom/`), stores CSVs, physical plans, and result hashes in S3 + `--output-dir`, and terminates the cluster on exit. The instances also terminate themselves after `--max-hours` (default 12).
 - `scripts/teardown-ec2.sh` — terminates any leftover EC2 instances for a given `--run-id`.
 - `paper/` — LaTeX source (`paper.tex`, figures, tables, SQL listings) and compiled `paper.pdf`.
 
@@ -58,7 +58,7 @@ The scripts have not been run end to end on AWS yet.
   --subnet-id subnet-xxxxxxxx \
   --scale-factor 1 \
   --dataset order-nulls \
-  --buckets 256 \
+  --buckets 16 \
   --core-count 2 \
   --wait
 
@@ -74,6 +74,7 @@ The scripts have not been run end to end on AWS yet.
   --dataset order-nulls \
   --format both \
   --suites both \
+  --buckets 16 \
   --driver-type r6i.xlarge \
   --worker-type r6id.2xlarge \
   --worker-count 2 \
@@ -82,6 +83,10 @@ The scripts have not been run end to end on AWS yet.
   --exec-cores 4 \
   --output-dir ./results
 ```
+
+`--buckets` must have the same value in steps 3 and 4. It is also the number of shuffle partitions; use 256 or more at large scale factors.
+
+The runner collects every result row on the driver to hash it, so large scale factors need a large `--driver-mem`.
 
 ## TPC notice
 

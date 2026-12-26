@@ -80,6 +80,7 @@ require_arg "subnet-id" "$SUBNET_ID"
 SLUG="$(dataset_slug "$SCALE_FACTOR" "$DATASET")"
 ARTIFACTS_URI="s3://${S3_BUCKET}/${S3_PREFIX}/artifacts"
 DATA_URI="s3://${S3_BUCKET}/${S3_PREFIX}/data/${SLUG}"
+FDS_URI="s3://${S3_BUCKET}/${S3_PREFIX}/fds/${SLUG}.csv"
 LOGS_URI="s3://${S3_BUCKET}/${S3_PREFIX}/emr-logs/generate-${SLUG}/"
 
 BOOTSTRAP_TMP="$(mktemp)"
@@ -132,6 +133,18 @@ CLUSTER_ID="$(aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr create-cluster \
         \"--scale\", \"${SCALE_FACTOR}\",
         \"--output\", \"${DATA_URI}\"
       ]
+    },
+    {
+      \"Type\": \"Spark\",
+      \"Name\": \"validate-fds-${SLUG}\",
+      \"ActionOnFailure\": \"TERMINATE_CLUSTER\",
+      \"Args\": [
+        \"--deploy-mode\", \"cluster\",
+        \"${ARTIFACTS_URI}/spark-jobs/validate_fds.py\",
+        \"--data\", \"${DATA_URI}\",
+        \"--fds-in\", \"${ARTIFACTS_URI}/valid_fds.csv\",
+        \"--fds-out\", \"${FDS_URI}\"
+      ]
     }
   ]" \
   --query 'ClusterId' --output text)"
@@ -144,4 +157,5 @@ if [[ "$WAIT" == "true" ]]; then
   aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr wait cluster-terminated --cluster-id "$CLUSTER_ID"
   STATE="$(aws_cmd "$AWS_PROFILE" "$AWS_REGION" emr describe-cluster --cluster-id "$CLUSTER_ID" --query 'Cluster.Status.StateChangeReason.Code' --output text)"
   echo "Cluster terminated with reason: $STATE"
+  [[ "$STATE" == "ALL_STEPS_COMPLETED" ]] || die "EMR cluster $CLUSTER_ID failed. Logs: $LOGS_URI"
 fi

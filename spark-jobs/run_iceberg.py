@@ -159,7 +159,7 @@ def main():
             ["aws", "s3", "sync", args.s3_results.rstrip("/") + "/raw/", raw_dir, "--only-show-errors"], check=True
         )
 
-    spark = SparkSession.builder.appName("tpcds-sf1000-iceberg-spj-benchmark").getOrCreate()
+    spark = SparkSession.builder.appName("fd-shuffle-benchmark").getOrCreate()
 
     query_files = sorted(glob.glob(os.path.join(args.queries_dir, "*.sql")), key=natural_sort_key)
     if args.only_queries:
@@ -251,12 +251,14 @@ def main():
             sync_to_s3(raw_dir, args.s3_results.rstrip("/") + "/raw/")
 
     # Assemble final CSV
-    csv_path = os.path.join(args.results_dir, "tpcds_sf1000_iceberg_spj_benchmark.csv")
+    csv_path = os.path.join(args.results_dir, "iceberg_benchmark.csv")
     fieldnames = ["query"]
     for scen_name, *_ in SCENARIOS:
         fieldnames.extend([
             f"{scen_name}_time_sec",
             f"{scen_name}_shuffle_count",
+            f"{scen_name}_row_count",
+            f"{scen_name}_rows_hash",
             f"{scen_name}_physical_plan",
             f"{scen_name}_error",
         ])
@@ -276,11 +278,13 @@ def main():
                 else:
                     row[f"{scen_name}_time_sec"] = rec["time_sec"]
                     row[f"{scen_name}_shuffle_count"] = rec["shuffle_count"]
+                    row[f"{scen_name}_row_count"] = rec["row_count"]
+                    row[f"{scen_name}_rows_hash"] = rec["rows_hash"]
                     row[f"{scen_name}_physical_plan"] = rec["physical_plan"]
             w.writerow(row)
 
     subprocess.run(
-        ["aws", "s3", "cp", csv_path, args.s3_results.rstrip("/") + "/tpcds_sf1000_iceberg_spj_benchmark.csv"],
+        ["aws", "s3", "cp", csv_path, args.s3_results.rstrip("/") + "/iceberg_benchmark.csv"],
         check=True,
     )
     done_path = os.path.join(args.results_dir, "DONE")
