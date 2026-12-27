@@ -131,4 +131,4 @@ tectonic paper.tex   # or pdflatex paper.tex (run twice)
 
 ## Acknowledgments
 
-Thanks to Zamil Majdy for being a thoughtful discussion partner, challenging the ideas, and helping strengthen the proposal and direction of this initiative.
+Thanks to Zamil Majdy for his critical feedback and discussions, which sharpened the proposal and shaped the direction of this work.

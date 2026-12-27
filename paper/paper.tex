@@ -27,8 +27,7 @@
 \makeatletter\begin{document}\twocolumn[\begin{@twocolumnfalse}\maketitle\vspace{-1.6em}
 \begin{abstract}\noindent
 Analytical queries in Spark SQL frequently join, aggregate, and window across related keys, and each key change triggers a shuffle. Even when an earlier join or storage layout has already placed every group's rows in the same partition, Spark still shuffles because it does not know that one column determines another. Declaring such relationships as functional dependencies on tables lets Spark recognize when an existing partitioning already satisfies a grouping requirement and skip the redundant shuffle. We evaluate this optimization (proposed in \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}) on a workload derived from TPC-DS, with 1\,TB of data, across Parquet and Iceberg, with adaptive query execution and storage-partitioned joins on and off. On the queries derived from TPC-DS, 4 of 103 plans change and three queries run up to 14\% faster, while the total time shifts by at most 1.3\%. On an order-consistent variant of the data and six reporting queries that aggregate across related levels, wall-clock time drops by up to 37\%, and by up to 45\% when combined with storage-partitioned joins.
-\end{abstract}\vspace{0.4em}
-\noindent\textbf{Acknowledgments.} I thank Zamil Majdy for being a thoughtful discussion partner, challenging the ideas, and helping strengthen the proposal and direction of this initiative.\vspace{1em}\end{@twocolumnfalse}]\makeatother
+\end{abstract}\vspace{1em}\end{@twocolumnfalse}]\makeatother
 
 \section{Introduction}
 Shuffles are often the most expensive stage of an analytical query. A shuffle moves rows across machines so that rows sharing a key land in the same partition. Because analytical queries routinely move across related keys---joining sales to customers, customers to addresses, and then aggregating per customer---each change of key normally triggers another shuffle.
@@ -372,6 +371,9 @@ Exploiting functional dependencies in query optimization is well established in 
 Functional dependencies let Spark skip shuffles whenever an existing partitioning already co-locates the rows needed by a downstream aggregation or window. Across 1\,TB of data, the optimization speeds up three queries derived from TPC-DS by up to 14\% (leaving the total time within 1.3\%) and cuts wall-clock time on six multi-level reporting queries by up to 37\%, reaching 45\% when combined with storage-partitioned joins.
 
 The speedup depends on how much data the skipped shuffle would have moved: queries with heavy multi-level aggregations gain substantially, whereas queries with small post-filter shuffles stay flat. A practical next step is deriving functional dependencies automatically from existing primary and unique key constraints, which already cover five of the six reporting queries and all three derived queries that speed up. Broader directions include extending coverage to additional operators, incorporating table statistics when choosing among valid partitionings, and measuring how often multi-level key transitions arise in production workloads.
+
+\section*{Acknowledgments}
+We thank Zamil Majdy for his critical feedback and discussions, which sharpened the proposal and shaped the direction of this work.
 
 \begin{thebibliography}{99}\footnotesize\raggedright\setlength{\itemsep}{1pt}
 \bibitem{spip} A.~Chalifah. SPIP: Functional-dependency-constraints-aware query planning. \href{https://issues.apache.org/jira/browse/SPARK-62827}{SPARK-62827}, \href{https://docs.google.com/document/d/1Bb7sPM-d5kxWZB5j3Ucj9VUD51F7F7Ga}{document}, \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}.
