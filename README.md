@@ -128,3 +128,7 @@ The compiled paper is at [`paper/paper.pdf`](paper/paper.pdf). To rebuild from s
 cd paper
 tectonic paper.tex   # or pdflatex paper.tex (run twice)
 ```
+
+## Acknowledgments
+
+Thanks to Zamil Majdy for his critical feedback and discussions, which sharpened the proposal and shaped the direction of this work.
