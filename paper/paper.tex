@@ -8,7 +8,7 @@
 \definecolor{good}{HTML}{1F8A70}\definecolor{bad}{HTML}{C8553D}\definecolor{ink}{HTML}{14375E}\definecolor{mid}{HTML}{3E7CB1}\definecolor{soft}{HTML}{9DB4C0}
 \hypersetup{colorlinks=true,urlcolor=mid,linkcolor=ink,citecolor=ink}
 \captionsetup{font=small,labelfont=bf,skip=6pt}\setlist{nosep,leftmargin=1.4em}
-\setlength{\parskip}{2pt plus 1pt}\setlength{\parindent}{1em}
+\raggedbottom\setlength{\parskip}{2pt plus 1pt}\setlength{\parindent}{1em}
 \makeatletter\newcommand{\tin}[1]{\@@input #1 }\makeatother
 \newcommand{\q}[1]{\texttt{#1}}\newcommand{\fd}{\,$\to$\,}
 \tikzset{ent/.style={rectangle split,rectangle split parts=2,draw=ink!60,rounded corners=1pt,align=left,rectangle split part fill={soft!35,white},minimum width=3.2cm,font=\scriptsize,inner sep=2pt},
@@ -19,6 +19,7 @@
  morekeywords={WITH,OVER,PARTITION,ROWS,PRECEDING,UNBOUNDED,CURRENT,ROW,ROW_NUMBER,CASE,WHEN,THEN,END,COALESCE},
  columns=fullflexible,keepspaces=true,breaklines=true,frame=l,framerule=1.5pt,rulecolor=\color{soft},xleftmargin=5pt,framesep=3pt,breakindent=12pt,aboveskip=3pt,belowskip=4pt,showstringspaces=false}
 \newcommand{\qfig}[2]{\begin{figure}[!htb]\centering\input{f_#1.tex}\caption{#2}\label{f:#1}\end{figure}}
+\newcommand{\qhead}[1]{\subsection*{{\fontfamily{lmtt}\fontseries{b}\selectfont #1}}}
 \newcommand{\hd}{\toprule & \multicolumn{2}{c}{\textbf{Parquet}} & \multicolumn{4}{c}{\textbf{Iceberg}}\\\cmidrule(lr){2-3}\cmidrule(lr){4-7}
  & AQE off & AQE on & SPJ off, AQE off & SPJ off, AQE on & SPJ on, AQE off & SPJ on, AQE on\\\midrule}
 \newcolumntype{C}{>{\centering\arraybackslash}p{2.68cm}@{}}
@@ -26,7 +27,7 @@
 \author{Ammar Chalifah\\Modash\\\texttt{ammar@modash.io}}\date{December 2026}
 \makeatletter\begin{document}\twocolumn[\begin{@twocolumnfalse}\maketitle\vspace{-1.6em}
 \begin{abstract}\noindent
-Analytical queries in Spark SQL frequently join, aggregate, and window across related keys, and each key change triggers a shuffle. Even when an earlier join or storage layout has already placed every group's rows in the same partition, Spark still shuffles because it does not know that one column determines another. Declaring such relationships as functional dependencies on tables lets Spark recognize when an existing partitioning already satisfies a grouping requirement and skip the redundant shuffle. We evaluate this optimization (proposed in \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}) on a workload derived from TPC-DS, with 1\,TB of data, across Parquet and Iceberg, with adaptive query execution and storage-partitioned joins on and off. On the queries derived from TPC-DS, 4 of 103 plans change and three queries run up to 14\% faster, while the total time shifts by at most 1.3\%. On an order-consistent variant of the data and six reporting queries that aggregate across related levels, wall-clock time drops by up to 37\%, and by up to 45\% when combined with storage-partitioned joins.
+Analytical queries in Spark SQL frequently join, aggregate, and window across related keys, and each key change triggers a shuffle. Even when an earlier join or storage layout has already placed every group's rows in the same partition, Spark still shuffles because it does not know that one column determines another. Declaring such relationships as functional dependencies on tables lets Spark recognize when an existing partitioning already satisfies a grouping requirement and skip the redundant shuffle. We evaluate this optimization (proposed in \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}) on 1\,TB of data derived from TPC-DS, a standard benchmark that models a retailer selling in stores, by catalog and online. We test Parquet and Iceberg tables, with adaptive query execution and storage-partitioned joins on and off. Of the 103 queries derived from TPC-DS, 4 get a new plan, and three of them run up to 14\% faster. However, TPC-DS data is synthetic, and it lacks a dependency that a real shop would have. In a shop, every order belongs to one customer, so the order determines the customer. TPC-DS stores an order as several rows, one per item, and its data generator decides for each row separately whether the customer is missing (NULL). Rows of the same order can therefore disagree: some name the customer, and others have NULL. The order then no longer determines the customer, and Spark cannot use the dependency. To restore it, we build a variant of the data, \emph{order-consistent TPC-DS}, in which the customer is either present on all rows of an order or missing on all of them. On this variant, three TPC-DS queries run up to 16\% faster, while the others show no meaningful improvement. We also run six custom reporting queries that show where the optimization performs best. They run up to 37\% faster, and up to 45\% faster when combined with storage-partitioned joins.
 \end{abstract}\vspace{1em}\end{@twocolumnfalse}]\makeatother
 
 \section{Introduction}
@@ -36,38 +37,103 @@ Many of these shuffles are redundant, yet Spark cannot skip them today. If every
 
 Declaring functional dependencies on tables closes this gap with a simple rule: if an existing partitioning already co-locates every group required by a downstream aggregation or window, skip the shuffle. Because the optimization reuses layouts created by earlier joins or bucketed storage, it complements existing shuffle-avoidance techniques rather than replacing them.
 
-In this paper, we measure how much wall-clock time this idea saves on 1\,TB of data. Our workload, the \emph{FD Shuffle Benchmark}, is derived from TPC-DS. We begin with the unmodified generator and walk through each query whose plan changes (Section~\ref{standard}). We then show why the standard TPC-DS generator breaks receipt-level dependencies with per-line NULLs (Section~\ref{nulls}), evaluate an order-consistent dataset (Section~\ref{consistent}), and test six multi-level reporting queries across Parquet and Iceberg (Sections~\ref{cases}--\ref{results}).
+In this paper, we measure how much wall-clock time this idea saves on 1\,TB of data. Our workload, the \emph{FD Shuffle Benchmark}, is derived from TPC-DS, a standard benchmark that models a retailer and comes with a data generator and a set of queries. We first define functional dependencies (Section~\ref{idea}) and review related work (Section~\ref{related}). The evaluation begins with the unmodified generator and walks through each query whose plan changes (Section~\ref{standard}). Next, we look at a dependency that a real shop would have but the generated data does not, that an order determines its customer, and we build a dataset where it holds (Section~\ref{nulls}). On that dataset we test the TPC-DS queries again, together with six multi-level reporting queries, across Parquet and Iceberg (Section~\ref{consistent}).
 
 \textbf{Disclaimer.} The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not comparable to published TPC-DS Benchmark results, as the FD Shuffle Benchmark results do not comply with the TPC-DS Benchmark Specification. Appendix~\ref{setup} lists the deviations. We only compare Spark with the optimization off and on. TPC Benchmark and TPC-DS are trademarks of the Transaction Processing Performance Council.
 
-\section{The idea}\label{idea}
-A \emph{functional dependency} (FD) $A\to B$ says that rows with the same $A$ always have the same $B$. It is a fact about the data, such as \q{customer}\fd\q{address}.
+\section{Functional dependency}\label{idea}
+A functional dependency is a mathematical function that lives inside a table. This section recalls what a function is, carries the definition over to columns, and derives the rule that lets Spark skip a shuffle.
+
+\subsection{Functions}\label{functions}
+A \emph{function} $f\colon X\to Y$ assigns to each element of a set $X$, the \emph{domain}, exactly one element of a set $Y$, the \emph{codomain}~\cite{halmos,wikifunc}. ``Exactly one'' is the whole requirement. It limits each input to a single output, but it does not stop several inputs from sharing one. This leaves two kinds of function that matter here (Figure~\ref{f:map})~\cite{wikibij}:
+
+\begin{itemize}
+\item \textbf{Many-to-one.} Different inputs may have the same output. Ana and Ben live at the same address, and each of them still has only one address.
+\item \textbf{One-to-one} (\emph{injective}). Different inputs always have different outputs: $f(x)=f(x')$ implies $x=x'$. The output then also identifies the input, so the mapping can be read backwards.
+\end{itemize}
+
+A \emph{one-to-many} mapping is not a function, because one input has several outputs. Direction therefore matters: customer to address is a function, while address to customer is not.
 
 \begin{figure}[!htb]\centering
-\begin{tikzpicture}[font=\scriptsize,part/.style={draw=ink!50,rounded corners=2pt,align=left,font=\scriptsize,minimum width=2.6cm,inner sep=3pt}]
-\node[font=\scriptsize\bfseries] at (0,1.42) {Rows shuffled by address};
+\begin{tikzpicture}[font=\scriptsize,v/.style={draw=ink!50,fill=white,rounded corners=1.5pt,minimum width=.82cm,minimum height=4mm,inner sep=1pt},m/.style={-{Latex[length=1.5mm]},good,thick},w/.style={-{Latex[length=1.5mm]},bad,thick},set/.style={fill=soft!22,rounded corners=4pt}]
+\foreach \x/\t in {0/Many-to-one,2.85/One-to-one,5.7/One-to-many}{\fill[set] (\x-.5,-.36) rectangle (\x+.5,1.5);\fill[set] (\x+1.0,-.36) rectangle (\x+2.0,1.5);\node[font=\scriptsize\bfseries] at (\x+.75,2.12) {\t};}
+\foreach \x/\a/\b in {0/customer/address,2.85/number/ID,5.7/address/customer}{\node[text=ink!80] at (\x,1.7) {\a};\node[text=ink!80] at (\x+1.5,1.7) {\b};}
+\node[v] (a1) at (0,1.2) {Ana};\node[v] (a2) at (0,.6) {Ben};\node[v] (a3) at (0,0) {Cho};
+\node[v] (b1) at (1.5,.9) {10};\node[v] (b2) at (1.5,0) {20};
+\draw[m](a1.east)--(b1.west);\draw[m](a2.east)--(b1.west);\draw[m](a3.east)--(b2.west);
+\node[v] (c1) at (2.85,1.2) {17};\node[v] (c2) at (2.85,.6) {18};\node[v] (c3) at (2.85,0) {19};
+\node[v] (d1) at (4.35,1.2) {AAAB};\node[v] (d2) at (4.35,.6) {AAAC};\node[v] (d3) at (4.35,0) {AAAD};
+\draw[m](c1.east)--(d1.west);\draw[m](c2.east)--(d2.west);\draw[m](c3.east)--(d3.west);
+\node[v] (e1) at (5.7,.9) {10};\node[v] (e2) at (5.7,0) {20};
+\node[v] (g1) at (7.2,1.2) {Ana};\node[v] (g2) at (7.2,.6) {Ben};\node[v] (g3) at (7.2,0) {Cho};
+\draw[w](e1.east)--(g1.west);\draw[w](e1.east)--(g2.west);\draw[m](e2.east)--(g3.west);
+\node[text=good!80!black,anchor=base] at (.75,-.68) {function};\node[text=good!80!black,anchor=base] at (3.6,-.68) {function, both ways};\node[text=bad,anchor=base] at (6.45,-.68) {not a function};
+\end{tikzpicture}
+\caption{Three kinds of mapping. Left: two customers share an address. Middle: every customer number has its own ID. Right: address 10 leads to two customers (red), so the address does not determine the customer.}\label{f:map}
+\end{figure}
+
+\subsection{From functions to columns}\label{columns}
+A \emph{functional dependency} (FD) states that such a function exists between columns of a table. Codd introduced the concept to design relational schemas~\cite{codd}. For two sets of columns $A$ and $B$ of a table $R$, the dependency $A\to B$ holds when any two rows that agree on $A$ also agree on $B$:
+\[\forall\, r,s\in R:\quad r[A]=s[A]\;\Rightarrow\; r[B]=s[B].\]
+Equivalently, the pairs $(r[A],r[B])$ found in the table form a function from the values of $A$ to the values of $B$. We say that $A$ \emph{determines} $B$. An example is \q{customer}\fd\q{address}.
+
+The two kinds of function carry over directly. A many-to-one mapping is one dependency, $A\to B$. A one-to-one mapping is two dependencies, $A\to B$ and $B\to A$. For example, many databases give each customer an internal number and a public ID. Each number belongs to one ID and each ID to one number, so the two determine each other.
+
+Real tables also have missing values, stored as NULL, so we need to say how NULL compares. We treat it as an ordinary value that equals itself, as \q{GROUP BY} does. This has a consequence for data with gaps. Suppose a shop stores a receipt as several rows, one per item bought. One row names customer 42, and the next has NULL. The receipt then maps to two different values, which is one-to-many, so it does not determine the customer. Section~\ref{nulls} shows that this case is common in the data we use for our benchmark.
+
+\subsection{Skipping a shuffle}\label{rule}
+The rule is short. If an operator needs rows grouped by $A$, the data is already partitioned by $B$, and $A\to B$ holds, then no shuffle is needed.
+
+It follows from composing two functions (Figure~\ref{f:comp}). The dependency gives a function $f$ from $A$ to $B$, and partitioning by $B$ is a function $p$ from values of $B$ to partitions. A row with value $a$ is therefore stored in partition $p(f(a))$, which depends on $a$ alone. All rows with the same $a$ are in one partition.
+
+\begin{figure}[!htb]\centering
+\begin{tikzpicture}[font=\scriptsize,v/.style={draw=ink!50,fill=white,rounded corners=1.5pt,minimum width=1.25cm,minimum height=4mm,inner sep=1pt},m/.style={-{Latex[length=1.5mm]},ink!70,thick}]
+\foreach \x/\t in {0/customer ($A$),3.1/address ($B$),6.2/partition}{\fill[soft!22,rounded corners=4pt] (\x-.78,-.3) rectangle (\x+.78,1.5);\node[font=\scriptsize\bfseries] at (\x,1.72) {\t};}
+\node[v] (a1) at (0,1.2) {Ana};\node[v] (a2) at (0,.6) {Ben};\node[v] (a3) at (0,0) {Cho};
+\node[v] (b1) at (3.1,.9) {10};\node[v] (b2) at (3.1,0) {20};
+\node[v] (c1) at (6.2,.9) {Partition 1};\node[v] (c2) at (6.2,0) {Partition 2};
+\draw[m](a1.east)--(b1.west);\draw[m](a2.east)--(b1.west);\draw[m](a3.east)--(b2.west);\draw[m](b1.east)--(c1.west);\draw[m](b2.east)--(c2.west);
+\node at (1.55,1.72) {$f$};\node at (4.65,1.72) {$p$};
+\draw[m,good,dashed] (0,-.36) to[out=-14,in=194] node[below,text=good!80!black] {$p\circ f$: each customer has one partition} (6.2,-.36);
+\end{tikzpicture}
+\caption{Why the rule holds. The dependency maps each customer to one address, and the shuffle maps each address to one partition. Together they map each customer to one partition.}\label{f:comp}
+\end{figure}
+
+Figure~\ref{f:idea} shows the same argument on rows. The reverse does not hold for a many-to-one mapping: data partitioned by customer can have the rows of one address in several partitions. For a one-to-one mapping, both directions work.
+
+\begin{figure}[!htb]\centering
+\begin{tikzpicture}[font=\scriptsize,part/.style={draw=ink!50,rounded corners=2pt,align=left,font=\scriptsize,minimum width=2.45cm,inner sep=2.5pt}]
+\node[font=\scriptsize\bfseries] at (.05,1.42) {Rows shuffled by address};
 \node[part] (a) at (0,.55) {\textbf{Partition 1}\\Ana, address 10, \$5\\Ben, address 10, \$7\\Ana, address 10, \$3};
 \node[part] (b) at (0,-.95) {\textbf{Partition 2}\\Cho, address 20, \$4\\Cho, address 20, \$6};
 \node[cut,minimum width=2.5cm,minimum height=6mm] (s) at (3.35,.55) {Shuffle by customer};
 \node[gone,minimum width=2.5cm,minimum height=6mm] (g) at (3.35,-.85) {no shuffle needed};
 \node at (3.35,1.05) {FD off}; \node at (3.35,-.35) {FD on};
-\node[font=\scriptsize\bfseries] at (6.35,1.42) {Total per customer};
-\node[part,minimum width=1.7cm] (r) at (6.35,-.15) {Ana\quad \$8\\Ben\quad \$7\\Cho\quad \$10};
-\draw[flow] (1.32,.15)--(1.7,.15)|-(s.west);\draw[flow] (1.32,-.5)--(1.7,-.5)|-(g.west);\draw[flow] (s.east)--(4.95,.55)|-(5.48,.05);\draw[flow] (g.east)--(4.95,-.85)|-(5.48,-.35);
+\node[font=\scriptsize\bfseries] at (6.2,1.42) {Total per customer};
+\node[part,minimum width=1.7cm] (r) at (6.2,-.15) {Ana\quad \$8\\Ben\quad \$7\\Cho\quad \$10};
+\draw[flow] (1.24,.15)--(1.7,.15)|-(s.west);\draw[flow] (1.24,-.6)--(1.7,-.6)|-(g.west);\draw[flow] (s.east)--(4.95,.55)|-(5.33,.05);\draw[flow] (g.east)--(4.95,-.85)|-(5.33,-.35);
 \end{tikzpicture}
 \caption{All rows of a customer share one address, so shuffling by address already puts them in one partition. A partition may hold several customers. That is fine: the aggregation only needs each customer to be complete.}\label{f:idea}
 \end{figure}
 
-The rule is short. If an operator needs rows grouped by $A$, the data is already partitioned by $B$, and $A\to B$ holds, then no shuffle is needed. The same reasoning works for ordering: if the date key and the date always increase together, rows sorted by one are also sorted by the other. This paper measures the shuffle case.
+The same reasoning works for ordering: if the date key and the date always increase together, rows sorted by one are also sorted by the other. This paper measures the shuffle case.
 
 \textbf{Where dependencies come from.} Many are already in the schema. A primary key determines every other column of its table, and so does a unique key without NULLs. Others are business rules, such as ``one receipt has one customer''. Spark trusts the declaration and does not check it, so it has to be true.
 
 \textbf{In Spark.} The proposed change lets a table expose its dependencies as constraints behind an opt-in configuration flag. When Spark checks whether an aggregation or window needs a shuffle, it consults these constraints and skips the exchange whenever the current partitioning already satisfies the grouping key. Throughout this paper, we compare runs with the flag off and on, holding everything else fixed.
 
-\begin{table*}[!t]\centering\footnotesize\caption{Queries derived from TPC-DS, unmodified generator. The four queries whose plan changes. Not comparable to published TPC-DS results. Each cell shows the change in run time with FD on, then seconds for FD off\fd{}on. Lower is faster (green).}\label{std}
-\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_std.tex}\bottomrule\end{tabular}\end{table*}
-\section{What storage-partitioned joins do}\label{spj}
-We also test with storage-partitioned joins (SPJ), an existing Spark feature that removes shuffles in a different place. A normal join of two large tables shuffles both sides by the join key. If both tables are already stored in matching buckets of that key, bucket~1 can be joined with bucket~1, bucket~2 with bucket~2, and so on. No rows have to move first.
+\section{Related works}\label{related}
+Our work builds on two existing pieces: constraints that tables can already declare, and joins that already reuse a storage layout. We describe both, then the ongoing work that uses primary and unique keys in Spark, and finally the research that our rule comes from.
+
+\subsection{Existing constraints}\label{constraints}
+\textbf{Iceberg.} Version 4 of the Iceberg table format, which is under development and not yet formally adopted, adds constraints to the table metadata~\cite{icev4,iceconstraints}. The draft defines three types. \q{check} is a predicate that every row must satisfy. \q{unique} says that no two rows share the same values in a set of columns, and it ignores rows with a NULL in that set. \q{primary-key} is unique and does not allow NULLs. Each constraint is either enforced by writers or only declared, and each snapshot records whether it has been validated.
+
+\textbf{Spark.} Spark received a matching interface in 2025: tables can declare check, primary key, unique and foreign key constraints~\cite{dsv2,vote}. A constraint that was not validated can be marked \q{RELY}, which tells the optimizer to trust it. This was first requested in 2016~\cite{rely}. Databricks already uses trusted primary and unique keys to optimize queries~\cite{dbx}.
+
+\textbf{What is missing.} A primary key is a special functional dependency: it determines every column of its own table. But many dependencies start from a column that is not a key. Take a sales table with one row per item sold. The receipt number determines the customer, but it repeats on every row of that receipt, so neither \q{primary-key} nor \q{unique} can express it. A functional dependency constraint can, and we have proposed one for Iceberg~\cite{icefd,icespec,iceapi}.
+
+\subsection{Storage-partitioned joins}\label{spj}
+Storage-partitioned joins (SPJ) are an existing Spark feature that removes shuffles in a different place~\cite{spjira,spjdoc}. A normal join of two large tables shuffles both sides by the join key. If both tables are already stored in matching buckets of that key, bucket~1 can be joined with bucket~1, bucket~2 with bucket~2, and so on (Figure~\ref{f:spj}). No rows have to move first.
 
 \begin{figure}[!htb]\centering
 \begin{tikzpicture}[font=\scriptsize,b/.style={draw=ink!50,minimum width=1.36cm,minimum height=4.4mm,rounded corners=1pt,inner sep=1pt},f/.style={b,fill=soft!30}]
@@ -83,11 +149,37 @@ We also test with storage-partitioned joins (SPJ), an existing Spark feature tha
 \caption{A regular join shuffles both tables. With SPJ, both are stored in matching buckets (1, 2, 3), and each pair is joined directly.}\label{f:spj}
 \end{figure}
 
-SPJ helps at the start of a query, for the key the tables are stored by. FD helps later, when the query moves on to a related key. The two can be combined: the FD rule can use a storage layout in the same way as an earlier shuffle.
+SPJ needs three things: a table format that reports its layout to Spark, such as Iceberg; compatible partitioning on both tables; and a join on the partitioning key. The last one is its limit. A layout by address helps a join by address, but Spark does not see that it also helps a total per customer.
 
-\section{Queries derived from TPC-DS}\label{standard}
-\subsection{The benchmark}
+FD fills this gap. SPJ helps at the start of a query, for the key the tables are stored by. FD helps later, when the query moves on to a related key. The two can be combined: the FD rule can use a storage layout in the same way as an earlier shuffle.
+
+\subsection{Initiatives that use primary and unique keys}\label{initiatives}
+Spark can store primary and unique keys, but its optimizer does not use them yet. Several open proposals change this:
+
+\begin{itemize}
+\item \textbf{Primary keys as distinct keys}~\cite{pkdistinct}. If \q{id} is a trusted primary key, \q{SELECT DISTINCT id} has nothing to remove, and Spark can drop the step.
+\item \textbf{Rewrites based on unique keys}~\cite{ukspip}. Spark can remove a join of a table with itself on its key, aggregate before a join instead of after it, and simplify lookups that return at most one row.
+\item \textbf{Rewrites based on foreign keys}~\cite{fkspip}. If every sale is known to have a matching customer, and only the customer key is read from \q{customer}, Spark can skip that join.
+\end{itemize}
+
+An earlier change also lets data sources report unique keys to Spark~\cite{uniq}. All of these proposals change the logical plan: they remove joins, aggregations or \q{DISTINCT} steps that cannot affect the result. Our proposal~\cite{spip} works on the physical plan. The aggregation stays, and only the shuffle in front of it goes away. The two approaches complement each other, because a trusted key could also supply the dependencies that our rule needs. Today they are declared separately.
+
+\subsection{Dependencies in query optimization}\label{theory}
+Using functional dependencies in a query optimizer is well established in research. Simmen et al.~\cite{simmen} use them to avoid sorting, and Paulley~\cite{paulley} gives a comprehensive treatment of functional dependence in query optimization. Wang and Cherniack~\cite{wang} treat sorting and grouping together, and Szlichta et al.~\cite{szlichta} formalize dependencies between orderings. Closest to our distributed setting, Zhou et al.~\cite{scope} reason about partitioning, sorting and grouping together in the SCOPE optimizer.
+
+Our contribution is to bring this idea to Spark SQL, with dependencies declared on the table, and to measure how it interacts with SPJ and adaptive query execution.
+
+\section{Benchmark}\label{standard}
+We first measure the optimization on data from the unmodified TPC-DS generator. This section describes the benchmark and our setup, then the results, and then each query whose plan changes.
+
+\subsection{TPC-DS}
 TPC-DS~\cite{tpcds} is a widely used benchmark for analytical databases. It models a retailer that sells in stores, by catalog and on the web. The data is a set of star schemas: large fact tables hold one row per sold or returned item, and smaller dimension tables describe customers, addresses, items, dates and stores. The benchmark comes with a data generator and a fixed set of queries.
+
+The sales tables matter most in this paper, so it helps to see how they store a purchase. Say customer 42 buys three items in one store visit and gets one receipt. \q{store\_sales} stores this as three rows, one per item (Table~\ref{t:rows}). All three rows repeat the same receipt number, which TPC-DS calls the \emph{ticket number}, and the same customer. Catalog and web sales work in the same way, with an order number instead of a ticket number. Columns that end in \q{\_sk} are numeric keys that link the tables, as shown in Figure~\ref{f:erd}.
+
+\begin{table}[H]\centering\footnotesize\caption{One store purchase of three items, as stored in \q{store\_sales} (illustrative values, selected columns).}\label{t:rows}
+\begin{tabular}{rrrrr}\toprule ticket\_number & item\_sk & customer\_sk & quantity & net\_paid\\\midrule
+1 & 10 & 42 & 2 & \$8\\1 & 11 & 42 & 1 & \$5\\1 & 12 & 42 & 4 & \$20\\\bottomrule\end{tabular}\end{table}
 
 \begin{figure}[!htb]\centering
 \begin{tikzpicture}
@@ -103,22 +195,21 @@ TPC-DS~\cite{tpcds} is a widely used benchmark for analytical databases. It mode
 
 We use scale factor 1000, which is 1\,TB of raw data and about 330\,GB as compressed Parquet. \q{store\_sales} has about 2.9 billion rows, \q{catalog\_sales} 1.4 billion, \q{web\_sales} 720 million, \q{customer} 12 million and \q{customer\_address} 6 million. The generator also leaves some values empty: about 4.5\% of the values in each nullable column of \q{store\_sales} are NULL. This becomes important in Section~\ref{nulls}.
 
-\subsection{How we ran it}
+\begin{table*}[!t]\centering\footnotesize\caption{Queries derived from TPC-DS, unmodified generator. The four queries whose plan changes. Not comparable to published TPC-DS results. Each cell shows the change in run time with FD on, then seconds for FD off\fd{}on. Lower is faster (green).}\label{std}
+\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_std.tex}\bottomrule\end{tabular}\end{table*}
+\subsection{Experiment setup}
 We ran all 103 query files from Spark's test suite (derived from the 99 TPC-DS queries, some of which have two parts) on four workers with 60 executor cores in total. Appendix~\ref{setup} has the details.
 
 \textbf{Parquet} is the simple case: plain files, without any useful layout. \textbf{Iceberg} lets us test SPJ. There we store the sales, returns and customer tables in 256 buckets by customer key. We chose the customer key because all sales tables join to \q{customer} on it, and because the queries in this paper aggregate by customer after that join.
 
 We ran both formats with adaptive query execution (AQE), which adjusts a plan while the query runs, off and on. On this dataset we declared the dependencies of the dimension tables, all checked against the data. Most follow from primary keys.
 
-\subsection{What changes}
+\subsection{Experiment result}
 FD changes the plan of 4 of the 103 queries: \q{q4}, \q{q11}, \q{q54} and \q{q74}. Table~\ref{std} shows their run times. The other plans stay the same, so the total run time moves by at most 1.3\%.
-
-
-
 
 The first three share one pattern. We explain it with \q{q74}, then look at \q{q54}.
 
-\subsection{\q{q74}: which customers moved to the web?}
+\qhead{q74}
 \q{q74} finds customers whose spending on the web grew faster than their spending in stores, from 2001 to 2002. It first computes one total per customer, year and channel. It then joins these totals to compare them. This is one of the totals (source in Appendix~\ref{sql}):
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
@@ -143,7 +234,7 @@ The shuffles that go away are not the largest ones in these queries. Spark adds 
 
 SPJ fits here too, because the join is on the bucket key. SPJ removes the shuffles before the join, and FD the one after it. With AQE off, \q{q74} takes 55.4\,s with neither, 40.1\,s with SPJ, and 36.2\,s with both.
 
-\subsection{\q{q54}: a shuffle that was already cheap}
+\qhead{q54}
 \q{q54} takes customers who bought maternity items by catalog or on the web in December 1998. It adds up what they spent in stores of their own county over the next three months, and counts customers by spending level. The part that matters:
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
@@ -162,34 +253,38 @@ GROUP BY c_customer_sk
 \qfig{q54}{\q{q54}. Sales are joined by customer, then partitioned by address to check the county, then summed per customer.}
 To join the address, Spark partitions the rows by address. Every customer has one address, so the rows of each customer stay together, and the total per customer needs no further shuffle. This time the run time hardly changes. The filters keep only a small group of customers, so there is little data left to shuffle at that point. The pattern alone is not enough: the gain depends on how much data the shuffle would have moved.
 
-\section{Why some dependencies are missing in the generated data}\label{nulls}
-The four queries use facts about customers. The large tables should have such facts too. One store receipt (\q{ss\_ticket\_number}) covers about 12 items on average, and all of them were bought by the same customer, in the same store, on the same day. So we expect \q{ticket}\fd\q{customer}, and the same for catalog and web orders.
+\section{Functional dependency problems in TPC-DS}\label{nulls}
+Recall that TPC-DS stores a purchase as several rows, one per item (Table~\ref{t:rows}). All rows of one purchase should name the same customer, but in the generated data they often do not. Spark then cannot rely on the order to determine the customer. This section explains how that happens, and how we changed the data to fix it.
 
-In the generated data this does not hold. The generator decides for each \emph{line} which values to leave empty. The same receipt can then have a customer on one line and no customer on the next.
+\subsection{NULLs break order-level dependencies}
+The queries so far used dependencies about customers, such as a customer having one ID and one address. Orders should have dependencies too. One store receipt (\q{ss\_ticket\_number}) covers about 12 items on average, and all of them were bought by the same customer, in the same store, on the same day. So we expect \q{ticket}\fd\q{customer}, and the same for catalog and web orders.
+
+In the generated data this does not hold, because of missing values. The generator leaves some customers empty, as real data would, but it makes that choice for each row separately. Rows of the same receipt can then disagree. Table~\ref{t:null} shows an example: receipt 1 has customer 42 on its first row and NULL on its second.
 
 \begin{table}[!htb]\centering\footnotesize\caption{The same receipts in both datasets (illustrative values).}\label{t:null}
 \begin{tabular}{rrll}\toprule &&\multicolumn{2}{c}{customer}\\\cmidrule(lr){3-4} ticket & item & standard & order-consistent\\\midrule
-1 & 10 & 42 & 42\\1 & 11 & \textcolor{bad}{\textbf{NULL}} & 42\\2 & 12 & 77 & NULL\\2 & 13 & 77 & NULL\\\bottomrule\end{tabular}\end{table}
+1 & 10 & 42 & 42\\1 & 11 & \textcolor{bad}{\textbf{NULL}} & 42\\1 & 12 & 42 & 42\\2 & 13 & 77 & NULL\\2 & 14 & 77 & NULL\\\bottomrule\end{tabular}\end{table}
 
-This is not rare. In a scale factor 1 dataset, 42\% of all receipts have a customer on some lines and NULL on others.
+This is not rare. In a scale factor 1 dataset, 42\% of all receipts have a customer on some rows and NULL on others.
 
-It is also not how a shop works. The customer is identified once per receipt, for example with a loyalty card at the checkout. If the customer is known, it is known for every item. If not, it is unknown for every item. NULLs in real data are normal, but here they should belong to the receipt and not to single lines.
+It is also not how a shop works. The customer is identified once per receipt, for example with a loyalty card at the checkout. If the customer is known, it is known for every item. If not, it is unknown for every item. Missing customers are normal in real data, but they should be missing for the whole receipt, not for single items.
 
 For us the effect is that \q{ticket}\fd\q{customer} is false on data from the unmodified generator and must not be declared there. A query that moves between customers and receipts cannot use it.
 
-\section{Data with consistent orders}\label{consistent}
-We changed one rule in the generator. For values that belong to a whole receipt or order, such as customer, date, address and store, it now decides once per order whether they are empty. Values that belong to a line, such as quantity and price, are treated as before. Scale factor, row counts and the share of NULLs (about 4.4\% for these columns instead of 4.5\%) stay practically the same. We call this data \emph{order-consistent}. It is not TPC-DS data, so we only compare FD off and on within it.
+\subsection{Order-consistent TPC-DS}\label{variant}
+To repair the dependency, all rows of an order have to agree. We changed one rule in the generator to ensure this. For values that belong to a whole receipt or order, such as customer, date, address and store, it now decides once per order whether they are empty. Values that belong to a line, such as quantity and price, are treated as before. Scale factor, row counts and the share of NULLs (about 4.4\% for these columns instead of 4.5\%) stay practically the same.
 
-With this data the order-level dependencies hold, and we can declare them. Three more of the derived queries change their plan: \q{q16}, \q{q94} and \q{q95}. They count catalog or web orders shipped to one state. To check the state, the order lines are joined to \q{customer\_address}, which partitions them by ship-to address. The query then counts distinct orders. An order has one ship-to address, so its lines are already together and the shuffle by order number is skipped. As in \q{q54}, few rows are left at that point, and the times stay about the same.
+We call the result \emph{order-consistent TPC-DS}. With this data the order-level dependencies hold, and we can declare them. The name describes where the data comes from: it is a modified dataset derived from TPC-DS, and it does not comply with the TPC-DS specification. We only compare FD off and on within it.
 
-TPC-DS has few queries that aggregate at several related levels in a row, so we also wrote six queries that do.
+\section{Benchmark on order-consistent TPC-DS}\label{consistent}
+We now repeat the benchmark on the order-consistent data, with the same cluster and the same settings as in Section~\ref{standard}. TPC-DS has few queries that aggregate at several related levels in a row, so we add six custom queries that do.
 
-\section{Reporting queries}\label{cases}
+\subsection{Custom queries and their dependencies}\label{cases}
 \textbf{Why this pattern appears in practice.} Reports often show several levels next to each other: the sale, the customer's total, the household's total. They are also often built in layers, where one view adds customer totals and the next view adds household totals on top. Each layer groups by its own key, and each change of key costs a shuffle, even when the keys are related.
 
-The six queries follow this shape. We wrote them to test the optimization, so they show what it can do when the pattern is present, not an average workload.
+The six queries follow this shape. We wrote them to test the optimization, so they show what it can do when the pattern is present, not an average workload. Table~\ref{t:q} lists them with the dependency that each one uses.
 
-\begin{table}[!htb]\centering\footnotesize\caption{The reporting queries and the dependency each one uses.}\label{t:q}
+\begin{table}[!htb]\centering\footnotesize\caption{The custom reporting queries and the dependency each one uses.}\label{t:q}
 \begin{tabular}{@{}lll@{}}\toprule Query & Dependency used & Follows from\\\midrule
 \q{d3} \ share of spend & customer\fd{}address & primary key\\
 \q{m1} \ household wallet & customer\fd{}address & primary key\\
@@ -198,14 +293,12 @@ The six queries follow this shape. We wrote them to test the optimization, so th
 \q{m7} \ average basket & ticket\fd{}customer & business rule\\
 \q{m8} \ row per receipt line & (ticket, item)\fd{}quantity & primary key\\\bottomrule\end{tabular}\end{table}
 
-Only \q{m7} needs the order-consistent data. The others use keys that hold on the unmodified data as well. We ran all six on the order-consistent data. Times in this section are for Parquet with AQE off; Table~\ref{clean} has every setting.
+Only \q{m7} needs the order-consistent data. The others use keys that hold on the unmodified data as well. We ran all six on the order-consistent data. Shuffle counts and data sizes in this subsection are for Parquet with AQE off, and Section~\ref{results} reports the run times.
 
-\begin{table*}[!t]\centering\footnotesize\caption{Order-consistent data, same format as Table~\ref{std}. The six reporting queries come first, then the queries derived from TPC-DS whose plan changes. Not comparable to published TPC-DS results. A dash means the query was not timed on Parquet, because FD did not affect it there.}\label{clean}
-\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_clean.tex}\bottomrule\end{tabular}\end{table*}
-\subsection{Customer determines address: \q{d3}, \q{m1}, \q{m2}, \q{m5}}
-These four queries join sales to customers and then to addresses. After the second join, rows are partitioned by address. The next step works per customer. Each customer has one current address, so the rows of a customer are already together.
+The first four queries, \q{d3}, \q{m1}, \q{m2} and \q{m5}, share one dependency. They join sales to customers and then to addresses. After the second join, rows are partitioned by address. The next step works per customer. Each customer has one current address, so the rows of a customer are already together.
 
-\paragraph{\q{d3}: share of spend.} For each sale line, what share is it of everything the customer spent? Share-of-total columns like this are standard in customer reports.
+\qhead{d3}
+For each sale line, what share is it of everything the customer spent? Share-of-total columns like this are standard in customer reports.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
 SELECT /*+ MERGE(c), MERGE(ca) */
@@ -219,9 +312,10 @@ JOIN customer_address ca ON c_current_addr_sk = ca_address_sk
 \end{minipage}\par
 
 \qfig{d3}{\q{d3}. The window needs all rows of a customer together. The shuffle by address already did that.}
-The removed shuffle carries every sale line, 45\,GB in total. The query goes from 190\,s to 149\,s ($-21$\%).
+The dependency \q{customer}\fd\q{address} removes one of five shuffles. It is a large one, because it carries every sale line: 45\,GB in total.
 
-\paragraph{\q{m1}: household wallet.} How much does each customer spend, how much does their household spend, and what did they buy recently? A household is everyone at the same address. This is the usual shape of a customer profile table: one row per customer, with columns computed at different levels.
+\qhead{m1}
+How much does each customer spend, how much does their household spend, and what did they buy recently? A household is everyone at the same address. This is the usual shape of a customer profile table: one row per customer, with columns computed at different levels.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
 -- shortened; sales = store_sales + customer + address
@@ -245,9 +339,10 @@ GROUP BY c_customer_sk, ca_state, ca_city
 \end{minipage}\par
 
 \qfig{m1}{\q{m1}. Without the FD, data moves from address to customer and back to address. With it, data stays partitioned by address for both steps.}
-One dependency removes two shuffles. The shuffle by customer is not needed, and since the data never leaves the address layout, the shuffle back to address is not needed either. The query goes from 137\,s to 113\,s ($-18$\%).
+One dependency removes two shuffles. The shuffle by customer is not needed, and since the data never leaves the address layout, the shuffle back to address is not needed either.
 
-\paragraph{\q{m2}: customer against household.} Is this customer the main buyer at their address, and how do their larger purchases compare? Marketing teams use such features to pick one contact per household. The query alternates between the two levels: a running total per customer, a rank within the household, a customer total of above-average purchases, and the best such total in the household.
+\qhead{m2}
+Is this customer the main buyer at their address, and how do their larger purchases compare? Marketing teams use such features to pick one contact per household. The query alternates between the two levels: a running total per customer, a rank within the household, a customer total of above-average purchases, and the best such total in the household.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
 -- shortened: each step reads the one before it
@@ -266,9 +361,10 @@ One dependency removes two shuffles. The shuffle by customer is not needed, and 
 \end{minipage}\par
 
 \qfig{m2}{\q{m2}. Every change of level costs a shuffle without the FD. With it, all steps run on the address layout.}
-Six shuffles disappear and the query moves 69\% less data (87\,GB to 27\,GB). It goes from 133\,s to 92\,s ($-31$\%).
+Six of ten shuffles disappear, and the query moves 69\% less data (87\,GB to 27\,GB).
 
-\paragraph{\q{m5}: net sales.} What does each customer spend after returns, how does that compare with the household, and did they have a streak of returns? Net sales is a basic retail measure, and it needs sales joined to returns first.
+\qhead{m5}
+What does each customer spend after returns, how does that compare with the household, and did they have a streak of returns? Net sales is a basic retail measure, and it needs sales joined to returns first.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
 -- shortened; located = sales - returns + customer + address
@@ -291,9 +387,9 @@ GROUP BY c_customer_sk, ca_state
 \end{minipage}\par
 
 \qfig{m5}{\q{m5}. The household step reuses the address layout in both plans. The FD lets the customer step reuse it too.}
-Only one of seven shuffles is removed here, so the gain is smaller: 111\,s to 101\,s ($-9$\%).
+Only one of seven shuffles is removed here, so we expect a smaller gain.
 
-\subsection{Ticket determines customer: \q{m7}}
+\qhead{m7}
 What is the average basket of each customer, next to their total spend? Average basket value is one of the standard measures in retail. The query computes a total per customer, then per ticket, and then one row per customer.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
@@ -318,9 +414,11 @@ FROM baskets GROUP BY ss_customer_sk
 \end{minipage}\par
 
 \qfig{m7}{\q{m7}. A ticket belongs to one customer, so data partitioned by customer also has each ticket complete.}
-Two of three shuffles disappear: 34.1\,s to 25.9\,s ($-24$\%). On Iceberg, \q{store\_sales} is stored in buckets by customer, so SPJ skips the first shuffle as well. With both features, none of the three shuffles is left, and the query takes 20.7\,s instead of 37.4\,s ($-45$\%, AQE on).
+The dependency \q{ticket}\fd\q{customer} removes two of three shuffles. On Iceberg, \q{store\_sales} is stored in buckets by customer, so SPJ skips the first shuffle as well. With both features, none of the three shuffles is left.
 
-\subsection{Ticket and item determine quantity: \q{m8}}
+\begin{table*}[!t]\centering\footnotesize\caption{Order-consistent data, same format as Table~\ref{std}. The six custom queries come first, then the queries derived from TPC-DS whose plan changes. Not comparable to published TPC-DS results. A dash means the query was not timed on Parquet, because FD did not affect it there.}\label{clean}
+\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_clean.tex}\bottomrule\end{tabular}\end{table*}
+\qhead{m8}
 Rank the rows of each receipt line, then return one row per line. Row numbers like this are a common first step in removing duplicates. The window lists \q{ss\_quantity} as an extra key, although ticket and item already identify the line. Extra keys like this are easy to end up with, for example when a tool groups by every column that is shown.
 \par\noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}
@@ -341,13 +439,21 @@ GROUP BY ss_ticket_number, ss_item_sk
 \end{minipage}\par
 
 \qfig{m8}{\q{m8}. Rows with the same ticket and item also have the same quantity, so the first shuffle already grouped them.}
-The result is one row per receipt line. Without the FD, Spark has to assume that one ticket and item could appear with different quantities, in different partitions. The primary key rules that out. Half of the shuffled data goes away (22\,GB to 11\,GB), and the query goes from 33.5\,s to 21.0\,s ($-37$\%).
+The result is one row per receipt line. Without the FD, Spark has to assume that one ticket and item could appear with different quantities, in different partitions. The dependency (\q{ticket}, \q{item})\fd\q{quantity}, which follows from the primary key, rules that out. Half of the shuffled data goes away (22\,GB to 11\,GB).
 
-\section{Results on order-consistent data}\label{results}
+\subsection{Results}\label{results}
 Table~\ref{clean} shows every query whose plan changes, in all six settings.
 
+\textbf{TPC-DS queries.} FD now changes the plan of seven queries. Four are known from Section~\ref{standard}. \q{q4}, \q{q11} and \q{q74} again run faster, by up to 16\% for \q{q74}. \q{q54} is slower in every setting, by up to 3\,s. The shuffle it skips carries almost no data (Table~\ref{shuf}), so there is nothing to gain.
+
+The other three, \q{q16}, \q{q94} and \q{q95}, are new. They count catalog or web orders shipped to one state. To check the state, the order lines are joined to \q{customer\_address}, which partitions them by ship-to address. The query then counts distinct orders. An order has one ship-to address, so its lines are already together and the shuffle by order number is skipped. As in \q{q54}, few rows are left at that point, and most times stay within 3\%. The exception is \q{q94} at $+7$\% in one setting.
+
+\textbf{Custom queries.} All six run faster in every setting. On Parquet with AQE off, \q{m8} gains the most, from 33.5\,s to 21.0\,s ($-37$\%). It is followed by \q{m2} ($-31$\%), \q{m7} ($-24$\%), \q{d3} ($-21$\%), \q{m1} ($-18$\%) and \q{m5} ($-9$\%). Adding SPJ helps further: with both features and AQE on, \q{m7} takes 20.7\,s instead of 37.4\,s ($-45$\%).
+
+Across both groups, three patterns stand out:
+
 \begin{itemize}
-\item \textbf{The gain follows the data that no longer moves.} \q{m8}, \q{m2} and \q{m7} skip about half or more of their shuffled data and gain the most (Table~\ref{shuf}). Where the skipped shuffle is tiny, the time stays about the same. \q{q54} is up to 3\,s slower on this data.
+\item \textbf{The gain follows the data that no longer moves.} \q{m8}, \q{m2} and \q{m7} skip about half or more of their shuffled data and gain the most (Table~\ref{shuf}). Where the skipped shuffle is tiny, there is no gain.
 \item \textbf{The gain remains with AQE.} The larger gains are similar with AQE off and on. Some of the smaller ones shrink, such as \q{m5} and \q{q4} on Parquet.
 \item \textbf{SPJ and FD add up.} Using both is faster than, or as fast as, either one alone (Table~\ref{both}).
 \end{itemize}
@@ -358,15 +464,6 @@ Table~\ref{clean} shows every query whose plan changes, in all six settings.
 \resizebox{\columnwidth}{!}{\begin{tabular}{lcccccc}\toprule & \multicolumn{2}{c}{Parquet} & \multicolumn{2}{c}{Iceberg, SPJ off} & \multicolumn{2}{c}{Iceberg, SPJ on}\\\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
  & Shuffles & GB & Shuffles & GB & Shuffles & GB\\\midrule\tin{t_shuf.tex}\bottomrule\end{tabular}}\end{table}
 
-\section{Prior work}
-Exploiting functional dependencies in query optimization is well established in the literature; our contribution is bringing it to Spark SQL and quantifying its effect alongside SPJ and AQE.
-
-\textbf{Query optimization theory.} Classical work showed how functional and order dependencies eliminate redundant sorts and groupings: Simmen et al.~\cite{simmen} avoid sorting, Paulley~\cite{paulley} gives a comprehensive treatment of functional dependence in query optimization, Wang and Cherniack~\cite{wang} unify sorting and grouping, and Szlichta et al.~\cite{szlichta} formalize order dependencies. Closest to our distributed setting, Zhou et al.~\cite{scope} reason about partitioning, sorting, and grouping together in the SCOPE optimizer. Our benchmarks measure how FD-based shuffle elimination interacts with Iceberg's storage-partitioned joins and Spark's adaptive execution.
-
-\textbf{Constraints in Spark.} Support for trusted, unvalidated constraints in Spark was first requested in 2016~\cite{rely}. DataSource V2 later added reporting for unique keys~\cite{uniq} and a general constraint interface~\cite{dsv2,vote}, which our pull request extends with functional dependencies. Parallel proposals use primary keys to simplify \q{DISTINCT}~\cite{pkdistinct} and unique~\cite{ukspip} or foreign keys~\cite{fkspip} for logical rewrites, while Databricks ships primary- and unique-key optimizations commercially~\cite{dbx}. In contrast, our work focuses on physical shuffle elimination during planning.
-
-\textbf{Constraints in Iceberg.} For table-level dependencies to persist across jobs, the table format must store them. Iceberg has a general constraints proposal~\cite{iceconstraints} and a companion proposal for functional dependencies~\cite{icefd}, with open pull requests for the specification~\cite{icespec} and Java API~\cite{iceapi}. The current Iceberg specification draft covers single-column sources, whereas \q{m8} uses a two-column source supported by our Spark change; in our benchmarks, a test catalog supplied the constraints directly. The Spark-side design is detailed in the improvement proposal~\cite{spip}.
-
 \section{Conclusion and next steps}
 Functional dependencies let Spark skip shuffles whenever an existing partitioning already co-locates the rows needed by a downstream aggregation or window. Across 1\,TB of data, the optimization speeds up three queries derived from TPC-DS by up to 14\% (leaving the total time within 1.3\%) and cuts wall-clock time on six multi-level reporting queries by up to 37\%, reaching 45\% when combined with storage-partitioned joins.
 
@@ -376,8 +473,15 @@ The speedup depends on how much data the skipped shuffle would have moved: queri
 We thank Zamil Majdy for his critical feedback and discussions, which sharpened the proposal and shaped the direction of this work.
 
 \begin{thebibliography}{99}\footnotesize\raggedright\setlength{\itemsep}{1pt}
+\bibitem{halmos} P.~R.~Halmos. \href{https://doi.org/10.1007/978-1-4757-1645-0_8}{Functions}. In \emph{Naive Set Theory}, pages 30--33. Springer, 1974.
+\bibitem{wikifunc} Wikipedia. \href{https://en.wikipedia.org/wiki/Function_(mathematics)}{Function (mathematics)}. Accessed December 2026.
+\bibitem{wikibij} Wikipedia. \href{https://en.wikipedia.org/wiki/Bijection,_injection_and_surjection}{Bijection, injection and surjection}. Accessed December 2026.
+\bibitem{codd} E.~F.~Codd. Further normalization of the data base relational model. In \emph{Data Base Systems}, Courant Computer Science Symposia 6, pages 33--64. Prentice-Hall, 1972.
+\bibitem{icev4} Apache Iceberg. Table specification, version 4 draft: Constraints. \href{https://github.com/apache/iceberg/blob/61fbae0881737526519cfd5e2cc2dd5aa2b59b28/format/spec.md#constraints}{Specification}, 2026.
+\bibitem{spjira} Umbrella: Storage partitioned join. \href{https://issues.apache.org/jira/browse/SPARK-37375}{SPARK-37375}, 2021.
+\bibitem{spjdoc} Apache Spark. Performance tuning: Storage partition join. \href{https://spark.apache.org/docs/latest/sql-performance-tuning.html#storage-partition-join}{Documentation}.
 \bibitem{spip} A.~Chalifah. SPIP: Functional-dependency-constraints-aware query planning. \href{https://issues.apache.org/jira/browse/SPARK-62827}{SPARK-62827}, \href{https://docs.google.com/document/d/1Bb7sPM-d5kxWZB5j3Ucj9VUD51F7F7Ga}{document}, \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}.
-\bibitem{icefd} Iceberg proposal: Column dependency constraints. \href{https://docs.google.com/document/d/1EGqw4yYJyiwqm_XXxUUuaeya9QxpGOJd/edit}{Document}.
+\bibitem{icefd} A.~Chalifah. Iceberg improvement proposal: Constraint extension, functional dependency. \href{https://docs.google.com/document/d/1EGqw4yYJyiwqm_XXxUUuaeya9QxpGOJd/edit}{Document}.
 \bibitem{icespec} Iceberg specification: v4 functional dependency constraints. \href{https://github.com/apache/iceberg/pull/19610}{apache/iceberg\#19610}.
 \bibitem{iceapi} Iceberg API and core: Functional dependency constraint model, parser, and validator. \href{https://github.com/apache/iceberg/pull/19633}{apache/iceberg\#19633}.
 \bibitem{iceconstraints} Iceberg proposal: Constraints. \href{https://docs.google.com/document/d/1re65fx3uqC7I_tJuS79IxLiB7HEN2Grt5qRIDjd3p-4/edit?tab=t.0}{Document}.
@@ -397,7 +501,7 @@ We thank Zamil Majdy for his critical feedback and discussions, which sharpened 
 \bibitem{tpcds} R.~O.~Nambiar and M.~Poess. The making of TPC-DS. In \emph{VLDB}, pages 1049--1058, 2006.
 \end{thebibliography}
 
-\clearpage\appendix
+\appendix
 \section{Test setup}\label{setup}
 \begin{table}[H]\centering\footnotesize
 \begin{tabular}{@{}l>{\raggedright\arraybackslash}p{6.6cm}@{}}\toprule
@@ -416,7 +520,7 @@ The six reporting queries, and all queries on order-consistent Iceberg, reduce t
 \newcommand{\cq}[1]{\par\medskip\noindent\textbf{\q{#1}}\par\nobreak\lstinputlisting{#1.sql}}
 \subsection{Queries derived from TPC-DS}
 The full text of \q{q4}, \q{q11}, \q{q16}, \q{q54}, \q{q74}, \q{q94} and \q{q95} is in the \href{https://github.com/ammarchalifah/spark/tree/32b20604314558ecb8a4d335e7c4fdd4656738d6/sql/core/src/test/resources/tpcds}{Spark repository}. The TPC owns the original queries.
-\subsection{Reporting queries}
+\subsection{Custom reporting queries}
 \q{d3}, \q{m7} and \q{m8} are shown in full in Section~\ref{cases}.
 \cq{m1}\cq{m2}\cq{m5}
 \end{document}
