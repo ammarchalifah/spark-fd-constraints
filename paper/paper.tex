@@ -27,7 +27,7 @@
 \author{Ammar Chalifah\\Modash\\\texttt{ammar@modash.io}}\date{December 2026}
 \makeatletter\begin{document}\twocolumn[\begin{@twocolumnfalse}\maketitle\vspace{-1.6em}
 \begin{abstract}\noindent
-Analytical queries in Spark SQL frequently join, aggregate, and window across related keys, and each key change triggers a shuffle. Even when an earlier join or storage layout has already placed every group's rows in the same partition, Spark still shuffles because it does not know that one column determines another. Declaring such relationships as functional dependencies on tables lets Spark recognize when an existing partitioning already satisfies a grouping requirement and skip the redundant shuffle. We evaluate this optimization (proposed in \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}) on a workload derived from TPC-DS, with 1\,TB of data, across Parquet and Iceberg, with adaptive query execution and storage-partitioned joins on and off. On the queries derived from TPC-DS, 4 of 103 plans change and three queries run up to 14\% faster. However, the generated data lacks a dependency that a real shop would have. In a shop, every order belongs to one customer, so the order determines the customer. TPC-DS stores an order as several rows, one per item, and its data generator decides for each row separately whether the customer is missing (NULL). Rows of the same order can therefore disagree: some name the customer, and others have NULL. The order then no longer determines the customer, and Spark cannot use the dependency. To restore it, we build a variant of the data, \emph{order-consistent TPC-DS}, in which the customer is either present on all rows of an order or missing on all of them. On this variant, three TPC-DS queries run up to 16\% faster, while the others show no meaningful improvement. We also run six custom reporting queries that show where the optimization performs best. They run up to 37\% faster, and up to 45\% faster when combined with storage-partitioned joins.
+Analytical queries in Spark SQL frequently join, aggregate, and window across related keys, and each key change triggers a shuffle. Even when an earlier join or storage layout has already placed every group's rows in the same partition, Spark still shuffles because it does not know that one column determines another. Declaring such relationships as functional dependencies on tables lets Spark recognize when an existing partitioning already satisfies a grouping requirement and skip the redundant shuffle. We evaluate this optimization (proposed in \href{https://github.com/apache/spark/pull/61680}{apache/spark\#61680}) on 1\,TB of data derived from TPC-DS, a standard benchmark that models a retailer selling in stores, by catalog and online. We test Parquet and Iceberg tables, with adaptive query execution and storage-partitioned joins on and off. Of the 103 queries derived from TPC-DS, 4 get a new plan, and three of them run up to 14\% faster. However, TPC-DS data is synthetic, and it lacks a dependency that a real shop would have. In a shop, every order belongs to one customer, so the order determines the customer. TPC-DS stores an order as several rows, one per item, and its data generator decides for each row separately whether the customer is missing (NULL). Rows of the same order can therefore disagree: some name the customer, and others have NULL. The order then no longer determines the customer, and Spark cannot use the dependency. To restore it, we build a variant of the data, \emph{order-consistent TPC-DS}, in which the customer is either present on all rows of an order or missing on all of them. On this variant, three TPC-DS queries run up to 16\% faster, while the others show no meaningful improvement. We also run six custom reporting queries that show where the optimization performs best. They run up to 37\% faster, and up to 45\% faster when combined with storage-partitioned joins.
 \end{abstract}\vspace{1em}\end{@twocolumnfalse}]\makeatother
 
 \section{Introduction}
@@ -37,7 +37,7 @@ Many of these shuffles are redundant, yet Spark cannot skip them today. If every
 
 Declaring functional dependencies on tables closes this gap with a simple rule: if an existing partitioning already co-locates every group required by a downstream aggregation or window, skip the shuffle. Because the optimization reuses layouts created by earlier joins or bucketed storage, it complements existing shuffle-avoidance techniques rather than replacing them.
 
-In this paper, we measure how much wall-clock time this idea saves on 1\,TB of data. Our workload, the \emph{FD Shuffle Benchmark}, is derived from TPC-DS. We first define functional dependencies (Section~\ref{idea}) and review related work (Section~\ref{related}). The evaluation begins with the unmodified generator and walks through each query whose plan changes (Section~\ref{standard}). Next, we look at a dependency that a real shop would have but the generated data does not, that an order determines its customer, and we build a dataset where it holds (Section~\ref{nulls}). On that dataset we test the TPC-DS queries again, together with six multi-level reporting queries, across Parquet and Iceberg (Section~\ref{consistent}).
+In this paper, we measure how much wall-clock time this idea saves on 1\,TB of data. Our workload, the \emph{FD Shuffle Benchmark}, is derived from TPC-DS, a standard benchmark that models a retailer and comes with a data generator and a set of queries. We first define functional dependencies (Section~\ref{idea}) and review related work (Section~\ref{related}). The evaluation begins with the unmodified generator and walks through each query whose plan changes (Section~\ref{standard}). Next, we look at a dependency that a real shop would have but the generated data does not, that an order determines its customer, and we build a dataset where it holds (Section~\ref{nulls}). On that dataset we test the TPC-DS queries again, together with six multi-level reporting queries, across Parquet and Iceberg (Section~\ref{consistent}).
 
 \textbf{Disclaimer.} The FD Shuffle Benchmark is derived from the TPC-DS Benchmark and as such is not comparable to published TPC-DS Benchmark results, as the FD Shuffle Benchmark results do not comply with the TPC-DS Benchmark Specification. Appendix~\ref{setup} lists the deviations. We only compare Spark with the optimization off and on. TPC Benchmark and TPC-DS are trademarks of the Transaction Processing Performance Council.
 
@@ -77,9 +77,9 @@ A \emph{functional dependency} (FD) states that such a function exists between c
 \[\forall\, r,s\in R:\quad r[A]=s[A]\;\Rightarrow\; r[B]=s[B].\]
 Equivalently, the pairs $(r[A],r[B])$ found in the table form a function from the values of $A$ to the values of $B$. We say that $A$ \emph{determines} $B$. An example is \q{customer}\fd\q{address}.
 
-The two kinds of function carry over directly. A many-to-one mapping is one dependency, $A\to B$. A one-to-one mapping is two dependencies, $A\to B$ and $B\to A$. In TPC-DS, for example, \q{c\_customer\_sk} and \q{c\_customer\_id} determine each other.
+The two kinds of function carry over directly. A many-to-one mapping is one dependency, $A\to B$. A one-to-one mapping is two dependencies, $A\to B$ and $B\to A$. For example, many databases give each customer an internal number and a public ID. Each number belongs to one ID and each ID to one number, so the two determine each other.
 
-Real tables also have missing values, stored as NULL, so we need to say how NULL compares. We treat it as an ordinary value that equals itself, as \q{GROUP BY} does. This has a consequence for data with gaps. Suppose a receipt has two rows, one with customer 42 and one with NULL. The receipt then maps to two different values, which is one-to-many, so it does not determine the customer. Section~\ref{nulls} shows that this case is common in TPC-DS.
+Real tables also have missing values, stored as NULL, so we need to say how NULL compares. We treat it as an ordinary value that equals itself, as \q{GROUP BY} does. This has a consequence for data with gaps. Suppose a shop stores a receipt as several rows, one per item bought. One row names customer 42, and the next has NULL. The receipt then maps to two different values, which is one-to-many, so it does not determine the customer. Section~\ref{nulls} shows that this case is common in the data we use for our benchmark.
 
 \subsection{Skipping a shuffle}\label{rule}
 The rule is short. If an operator needs rows grouped by $A$, the data is already partitioned by $B$, and $A\to B$ holds, then no shuffle is needed.
@@ -130,7 +130,7 @@ Our work builds on two existing pieces: constraints that tables can already decl
 
 \textbf{Spark.} Spark received a matching interface in 2025: tables can declare check, primary key, unique and foreign key constraints~\cite{dsv2,vote}. A constraint that was not validated can be marked \q{RELY}, which tells the optimizer to trust it. This was first requested in 2016~\cite{rely}. Databricks already uses trusted primary and unique keys to optimize queries~\cite{dbx}.
 
-\textbf{What is missing.} A primary key is a special functional dependency: it determines every column of its own table. But many dependencies start from a column that is not a key. A receipt number determines the customer, yet it repeats on every line of the receipt, so neither \q{primary-key} nor \q{unique} can express it. A functional dependency constraint can, and we have proposed one for Iceberg~\cite{icefd,icespec,iceapi}.
+\textbf{What is missing.} A primary key is a special functional dependency: it determines every column of its own table. But many dependencies start from a column that is not a key. Take a sales table with one row per item sold. The receipt number determines the customer, but it repeats on every row of that receipt, so neither \q{primary-key} nor \q{unique} can express it. A functional dependency constraint can, and we have proposed one for Iceberg~\cite{icefd,icespec,iceapi}.
 
 \subsection{Storage-partitioned joins}\label{spj}
 Storage-partitioned joins (SPJ) are an existing Spark feature that removes shuffles in a different place~\cite{spjira,spjdoc}. A normal join of two large tables shuffles both sides by the join key. If both tables are already stored in matching buckets of that key, bucket~1 can be joined with bucket~1, bucket~2 with bucket~2, and so on (Figure~\ref{f:spj}). No rows have to move first.
@@ -169,13 +169,17 @@ Using functional dependencies in a query optimizer is well established in resear
 
 Our contribution is to bring this idea to Spark SQL, with dependencies declared on the table, and to measure how it interacts with SPJ and adaptive query execution.
 
-\begin{table*}[!t]\centering\footnotesize\caption{Queries derived from TPC-DS, unmodified generator. The four queries whose plan changes. Not comparable to published TPC-DS results. Each cell shows the change in run time with FD on, then seconds for FD off\fd{}on. Lower is faster (green).}\label{std}
-\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_std.tex}\bottomrule\end{tabular}\end{table*}
 \section{Benchmark}\label{standard}
 We first measure the optimization on data from the unmodified TPC-DS generator. This section describes the benchmark and our setup, then the results, and then each query whose plan changes.
 
 \subsection{TPC-DS}
 TPC-DS~\cite{tpcds} is a widely used benchmark for analytical databases. It models a retailer that sells in stores, by catalog and on the web. The data is a set of star schemas: large fact tables hold one row per sold or returned item, and smaller dimension tables describe customers, addresses, items, dates and stores. The benchmark comes with a data generator and a fixed set of queries.
+
+The sales tables matter most in this paper, so it helps to see how they store a purchase. Say customer 42 buys three items in one store visit and gets one receipt. \q{store\_sales} stores this as three rows, one per item (Table~\ref{t:rows}). All three rows repeat the same receipt number, which TPC-DS calls the \emph{ticket number}, and the same customer. Catalog and web sales work in the same way, with an order number instead of a ticket number. Columns that end in \q{\_sk} are numeric keys that link the tables, as shown in Figure~\ref{f:erd}.
+
+\begin{table}[H]\centering\footnotesize\caption{One store purchase of three items, as stored in \q{store\_sales} (illustrative values, selected columns).}\label{t:rows}
+\begin{tabular}{rrrrr}\toprule ticket\_number & item\_sk & customer\_sk & quantity & net\_paid\\\midrule
+1 & 10 & 42 & 2 & \$8\\1 & 11 & 42 & 1 & \$5\\1 & 12 & 42 & 4 & \$20\\\bottomrule\end{tabular}\end{table}
 
 \begin{figure}[!htb]\centering
 \begin{tikzpicture}
@@ -191,6 +195,8 @@ TPC-DS~\cite{tpcds} is a widely used benchmark for analytical databases. It mode
 
 We use scale factor 1000, which is 1\,TB of raw data and about 330\,GB as compressed Parquet. \q{store\_sales} has about 2.9 billion rows, \q{catalog\_sales} 1.4 billion, \q{web\_sales} 720 million, \q{customer} 12 million and \q{customer\_address} 6 million. The generator also leaves some values empty: about 4.5\% of the values in each nullable column of \q{store\_sales} are NULL. This becomes important in Section~\ref{nulls}.
 
+\begin{table*}[!t]\centering\footnotesize\caption{Queries derived from TPC-DS, unmodified generator. The four queries whose plan changes. Not comparable to published TPC-DS results. Each cell shows the change in run time with FD on, then seconds for FD off\fd{}on. Lower is faster (green).}\label{std}
+\setlength{\tabcolsep}{1pt}\renewcommand{\arraystretch}{1.22}\begin{tabular}{l@{\hspace{4pt}}*{6}{C}}\hd\tin{t_std.tex}\bottomrule\end{tabular}\end{table*}
 \subsection{Experiment setup}
 We ran all 103 query files from Spark's test suite (derived from the 99 TPC-DS queries, some of which have two parts) on four workers with 60 executor cores in total. Appendix~\ref{setup} has the details.
 
@@ -248,7 +254,7 @@ GROUP BY c_customer_sk
 To join the address, Spark partitions the rows by address. Every customer has one address, so the rows of each customer stay together, and the total per customer needs no further shuffle. This time the run time hardly changes. The filters keep only a small group of customers, so there is little data left to shuffle at that point. The pattern alone is not enough: the gain depends on how much data the shuffle would have moved.
 
 \section{Functional dependency problems in TPC-DS}\label{nulls}
-When a customer buys ten items in one purchase, TPC-DS stores ten rows, one per item. All ten should name the same customer, but in the generated data they often do not. Spark then cannot rely on the order to determine the customer. This section explains how that happens, and how we changed the data to fix it.
+Recall that TPC-DS stores a purchase as several rows, one per item (Table~\ref{t:rows}). All rows of one purchase should name the same customer, but in the generated data they often do not. Spark then cannot rely on the order to determine the customer. This section explains how that happens, and how we changed the data to fix it.
 
 \subsection{NULLs break order-level dependencies}
 The queries so far used dependencies about customers, such as a customer having one ID and one address. Orders should have dependencies too. One store receipt (\q{ss\_ticket\_number}) covers about 12 items on average, and all of them were bought by the same customer, in the same store, on the same day. So we expect \q{ticket}\fd\q{customer}, and the same for catalog and web orders.
@@ -257,7 +263,7 @@ In the generated data this does not hold, because of missing values. The generat
 
 \begin{table}[!htb]\centering\footnotesize\caption{The same receipts in both datasets (illustrative values).}\label{t:null}
 \begin{tabular}{rrll}\toprule &&\multicolumn{2}{c}{customer}\\\cmidrule(lr){3-4} ticket & item & standard & order-consistent\\\midrule
-1 & 10 & 42 & 42\\1 & 11 & \textcolor{bad}{\textbf{NULL}} & 42\\2 & 12 & 77 & NULL\\2 & 13 & 77 & NULL\\\bottomrule\end{tabular}\end{table}
+1 & 10 & 42 & 42\\1 & 11 & \textcolor{bad}{\textbf{NULL}} & 42\\1 & 12 & 42 & 42\\2 & 13 & 77 & NULL\\2 & 14 & 77 & NULL\\\bottomrule\end{tabular}\end{table}
 
 This is not rare. In a scale factor 1 dataset, 42\% of all receipts have a customer on some rows and NULL on others.
 
